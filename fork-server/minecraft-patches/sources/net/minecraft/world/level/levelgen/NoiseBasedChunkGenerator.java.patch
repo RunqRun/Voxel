@@ -1,0 +1,29 @@
+--- a/net/minecraft/world/level/levelgen/NoiseBasedChunkGenerator.java
++++ b/net/minecraft/world/level/levelgen/NoiseBasedChunkGenerator.java
+@@ -396,6 +_,13 @@
+         int chunkStartBlockX = chunkPos.getMinBlockX();
+         int chunkStartBlockZ = chunkPos.getMinBlockZ();
+         Aquifer aquifer = noiseChunk.aquifer();
++        // Voxel start - GPU terrain
++        byte[] gpuBlocks = noiseChunk.runGpu(randomState, this.settings.value());
++        if (gpuBlocks != null && !GpuDensity.VERIFY) {
++            GpuDensity.fill(centerChunk, gpuBlocks, this.settings.value(), cellMinY * noiseChunk.cellHeight(), cellCountY * noiseChunk.cellHeight());
++            return centerChunk;
++        }
++        // Voxel end - GPU terrain
+         noiseChunk.initializeForFirstCellX();
+         BlockPos.MutableBlockPos blockPos = new BlockPos.MutableBlockPos();
+         int cellWidth = noiseChunk.cellWidth();
+@@ -441,6 +_,12 @@
+                                     state = this.settings.value().defaultBlock();
+                                 }
+ 
++                                // Voxel start - GPU terrain
++                                if (gpuBlocks != null) {
++                                    int at = ((posY - cellMinY * cellHeight) * 16 + zInSection) * 16 + xInSection;
++                                    GpuDensity.verify(gpuBlocks[at], this.settings.value(), state, aquifer.shouldScheduleFluidUpdate());
++                                }
++                                // Voxel end - GPU terrain
+                                 state = this.debugPreliminarySurfaceLevel(noiseChunk, posX, posY, posZ, state);
+                                 if (state != AIR && !SharedConstants.debugVoidTerrain(centerChunk.getPos())) {
+                                     section.setBlockState(xInSection, yInSection, zInSection, state, false);

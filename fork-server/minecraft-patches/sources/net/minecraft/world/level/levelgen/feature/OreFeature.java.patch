@@ -1,0 +1,114 @@
+--- a/net/minecraft/world/level/levelgen/feature/OreFeature.java
++++ b/net/minecraft/world/level/levelgen/feature/OreFeature.java
+@@ -1,7 +_,6 @@
+ package net.minecraft.world.level.levelgen.feature;
+ 
+ import com.mojang.serialization.Codec;
+-import java.util.BitSet;
+ import java.util.function.Function;
+ import net.minecraft.core.BlockPos;
+ import net.minecraft.core.SectionPos;
+@@ -10,6 +_,7 @@
+ import net.minecraft.world.level.WorldGenLevel;
+ import net.minecraft.world.level.block.state.BlockState;
+ import net.minecraft.world.level.chunk.BulkSectionAccess;
++import net.minecraft.world.level.chunk.ChunkAccess;
+ import net.minecraft.world.level.chunk.LevelChunkSection;
+ import net.minecraft.world.level.levelgen.Heightmap;
+ import net.minecraft.world.level.levelgen.feature.configurations.OreConfiguration;
+@@ -41,9 +_,15 @@
+         int sizeXZ = 2 * (Mth.ceil(spreadXY) + maxRadius);
+         int sizeY = 2 * (2 + maxRadius);
+ 
++        // Voxel start - look up the chunk only when it changes
++        ChunkAccess chunk = null;
+         for (int xprobe = xStart; xprobe <= xStart + sizeXZ; xprobe++) {
+             for (int zprobe = zStart; zprobe <= zStart + sizeXZ; zprobe++) {
+-                if (yStart <= level.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, xprobe, zprobe)) {
++                if (zprobe == zStart || (zprobe & 15) == 0) {
++                    chunk = level.getChunk(SectionPos.blockToSectionCoord(xprobe), SectionPos.blockToSectionCoord(zprobe));
++                }
++                if (yStart <= chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, xprobe & 15, zprobe & 15) + 1) {
++                    // Voxel end
+                     return this.doPlace(level, random, config, x0, x1, z0, z1, y0, y1, xStart, yStart, zStart, sizeXZ, sizeY);
+                 }
+             }
+@@ -69,7 +_,7 @@
+         final int sizeY
+     ) {
+         int placed = 0;
+-        BitSet tested = new BitSet(sizeXZ * sizeY * sizeXZ);
++        long[] tested = new long[sizeXZ * sizeY]; // Voxel - a row of z per x and y; sizeXZ is at most 26
+         BlockPos.MutableBlockPos orePos = new BlockPos.MutableBlockPos();
+         int size = config.size;
+         double[] data = new double[size * 4];
+@@ -124,33 +_,46 @@
+                     for (int x = xMin; x <= xMax; x++) {
+                         double xd = (x + 0.5 - xx) / r;
+                         if (xd * xd < 1.0) {
++                            // Voxel start - the spheres overlap a lot: skip what is already tested a row at a time
+                             for (int y = yMin; y <= yMax; y++) {
+                                 double yd = (y + 0.5 - yy) / r;
+-                                if (xd * xd + yd * yd < 1.0) {
+-                                    for (int z = zMin; z <= zMax; z++) {
++                                if (xd * xd + yd * yd < 1.0 && !level.isOutsideBuildHeight(y)) {
++                                    int row = (x - xStart) * sizeY + y - yStart;
++                                    long left = (2L << zMax - zMin) - 1L << zMin - zStart & ~tested[row];
++                                    if (left == 0L) {
++                                        continue;
++                                    }
++                                    // drop what is clearly outside, so that the exact test below sees little else
++                                    double half = Math.sqrt(Math.max(0.0, 1.0 - xd * xd - yd * yd)) * r + 1.0E-6;
++                                    int from = Math.max(Mth.ceil(zz - half - 0.5), zMin) - zStart;
++                                    int to = Math.min(Mth.floor(zz + half - 0.5), zMax) - zStart;
++                                    left &= from > to ? 0L : -1L << from & -1L >>> 63 - to;
++                                    LevelChunkSection section = null;
++                                    int sectionZ = Integer.MIN_VALUE;
++                                    for (; left != 0L; left &= left - 1L) {
++                                        int z = zStart + Long.numberOfTrailingZeros(left);
+                                         double zd = (z + 0.5 - zz) / r;
+-                                        if (xd * xd + yd * yd + zd * zd < 1.0 && !level.isOutsideBuildHeight(y)) {
+-                                            int bitSetIndex = x - xStart + (y - yStart) * sizeXZ + (z - zStart) * sizeXZ * sizeY;
+-                                            if (!tested.get(bitSetIndex)) {
+-                                                tested.set(bitSetIndex);
+-                                                orePos.set(x, y, z);
+-                                                if (level.ensureCanWrite(orePos)) {
+-                                                    LevelChunkSection section = sectionGetter.getSection(orePos);
+-                                                    if (section != null) {
+-                                                        int sectionRelativeX = SectionPos.sectionRelative(x);
+-                                                        int sectionRelativeY = SectionPos.sectionRelative(y);
+-                                                        int sectionRelativeZ = SectionPos.sectionRelative(z);
+-                                                        BlockState blockState = section.getBlockState(sectionRelativeX, sectionRelativeY, sectionRelativeZ);
++                                        if (xd * xd + yd * yd + zd * zd < 1.0) {
++                                            tested[row] |= left & -left;
++                                            orePos.set(x, y, z);
++                                            if (sectionZ != z >> 4) {
++                                                sectionZ = z >> 4;
++                                                section = level.ensureCanWrite(orePos) ? sectionGetter.getSection(orePos) : null;
++                                            }
++                                            // Voxel end
++                                            if (section != null) {
++                                                int sectionRelativeX = SectionPos.sectionRelative(x);
++                                                int sectionRelativeY = SectionPos.sectionRelative(y);
++                                                int sectionRelativeZ = SectionPos.sectionRelative(z);
++                                                BlockState blockState = section.getBlockState(sectionRelativeX, sectionRelativeY, sectionRelativeZ);
+ 
+-                                                        for (OreConfiguration.TargetBlockState targetState : config.targetStates) {
+-                                                            if (canPlaceOre(blockState, sectionGetter::getBlockState, random, config, targetState, orePos)) {
+-                                                                section.setBlockState(
+-                                                                    sectionRelativeX, sectionRelativeY, sectionRelativeZ, targetState.state, false
+-                                                                );
+-                                                                placed++;
+-                                                                break;
+-                                                            }
+-                                                        }
++                                                for (OreConfiguration.TargetBlockState targetState : config.targets) { // Voxel - array
++                                                    if (canPlaceOre(blockState, sectionGetter::getBlockState, random, config, targetState, orePos)) {
++                                                        section.setBlockState(
++                                                            sectionRelativeX, sectionRelativeY, sectionRelativeZ, targetState.state, false
++                                                        );
++                                                        placed++;
++                                                        break;
+                                                     }
+                                                 }
+                                             }

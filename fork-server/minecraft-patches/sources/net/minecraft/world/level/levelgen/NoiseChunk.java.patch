@@ -1,0 +1,196 @@
+--- a/net/minecraft/world/level/levelgen/NoiseChunk.java
++++ b/net/minecraft/world/level/levelgen/NoiseChunk.java
+@@ -4,7 +_,6 @@
+ import it.unimi.dsi.fastutil.longs.Long2IntMap;
+ import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
+ import java.util.ArrayList;
+-import java.util.HashMap;
+ import java.util.List;
+ import java.util.Map;
+ import net.minecraft.core.Holder;
+@@ -31,12 +_,19 @@
+     private final int firstNoiseZ;
+     private final List<NoiseChunk.NoiseInterpolator> interpolators;
+     private final List<NoiseChunk.CacheAllInCell> cellCaches;
+-    private final Map<DensityFunction, DensityFunction> wrapped = new HashMap<>();
++    // Voxel start - RandomState shares equal functions, so identity finds repeats without hashing whole trees
++    private final Map<DensityFunction, DensityFunction> wrapped = new java.util.IdentityHashMap<>();
++    private final DensityFunction.Visitor wrapper = this::wrap;
++    // Voxel end
+     private final Long2IntMap preliminarySurfaceLevelCache = new Long2IntOpenHashMap();
+     private final Aquifer aquifer;
+     private final DensityFunction preliminarySurfaceLevel;
++    private final RandomState.SurfaceLevel[] surfaceLevels; // Voxel
+     private final DensityFunction fullNoiseDensity;
+     private final NoiseChunk.BlockStateFiller blockStateRule;
++    // Voxel start - GPU terrain
++    private final NoiseRouter gpuRouter;
++    // Voxel end - GPU terrain
+     private final Blender blender;
+     private final NoiseChunk.@Nullable FlatCache blendAlpha;
+     private final NoiseChunk.@Nullable FlatCache blendOffset;
+@@ -117,6 +_,7 @@
+         this.firstNoiseZ = QuartPos.fromBlock(chunkMinBlockZ);
+         this.noiseSizeXZ = QuartPos.fromBlock(cellCountXZ * this.cellWidth);
+         this.blender = blender;
++        this.surfaceLevels = randomState.surfaceLevels; // Voxel
+         this.beardifier = beardifier;
+         if (!blender.isEmpty()) {
+             this.blendAlpha = new NoiseChunk.FlatCache(new NoiseChunk.BlendAlpha(), false);
+@@ -140,7 +_,14 @@
+         }
+ 
+         NoiseRouter router = randomState.router();
+-        NoiseRouter wrappedRouter = router.mapAll(this::wrap);
++        // Voxel start - RandomState shares equal functions, visit each only once
++        NoiseRouter wrappedRouter = new NoiseRouter(
++            this.wrap(router.barrierNoise()), this.wrap(router.fluidLevelFloodednessNoise()), this.wrap(router.fluidLevelSpreadNoise()),
++            this.wrap(router.lavaNoise()), this.wrap(router.temperature()), this.wrap(router.vegetation()), this.wrap(router.continents()),
++            this.wrap(router.erosion()), this.wrap(router.depth()), this.wrap(router.ridges()), this.wrap(router.preliminarySurfaceLevel()),
++            this.wrap(router.finalDensity()), this.wrap(router.veinToggle()), this.wrap(router.veinRidged()), this.wrap(router.veinGap())
++        );
++        // Voxel end
+         this.preliminarySurfaceLevel = wrappedRouter.preliminarySurfaceLevel();
+         if (!settings.isAquifersEnabled()) {
+             this.aquifer = Aquifer.createDisabled(globalFluidPicker);
+@@ -153,11 +_,10 @@
+         }
+ 
+         List<NoiseChunk.BlockStateFiller> builder = new ArrayList<>();
+-        DensityFunction fullNoiseValue = DensityFunctions.cacheAllInCell(
+-                DensityFunctions.add(wrappedRouter.finalDensity(), DensityFunctions.BeardifierMarker.INSTANCE)
+-            )
+-            .mapAll(this::wrap);
++        // Voxel - finalDensity is already wrapped, so only the two outer functions are left
++        DensityFunction fullNoiseValue = new NoiseChunk.CacheAllInCell(DensityFunctions.add(wrappedRouter.finalDensity(), this.beardifier));
+         this.fullNoiseDensity = fullNoiseValue;
++        this.gpuRouter = wrappedRouter; // Voxel - GPU terrain
+         builder.add(context -> this.aquifer.computeSubstance(context, fullNoiseValue.compute(context)));
+         if (settings.oreVeinsEnabled()) {
+             builder.add(OreVeinifier.create(wrappedRouter.veinToggle(), wrappedRouter.veinRidged(), wrappedRouter.veinGap(), randomState.oreRandom()));
+@@ -168,12 +_,14 @@
+ 
+     protected Climate.Sampler cachedClimateSampler(final NoiseRouter noises, final List<Climate.ParameterPoint> spawnTarget) {
+         return new Climate.Sampler(
+-            noises.temperature().mapAll(this::wrap),
+-            noises.vegetation().mapAll(this::wrap),
+-            noises.continents().mapAll(this::wrap),
+-            noises.erosion().mapAll(this::wrap),
+-            noises.depth().mapAll(this::wrap),
+-            noises.ridges().mapAll(this::wrap),
++            // Voxel start - visit shared functions once, sample 2D noise once per column
++            this.cacheFlat(this.wrap(noises.temperature())),
++            this.cacheFlat(this.wrap(noises.vegetation())),
++            this.wrap(noises.continents()),
++            this.wrap(noises.erosion()),
++            this.wrap(noises.depth()),
++            this.wrap(noises.ridges()),
++            // Voxel end
+             spawnTarget
+         );
+     }
+@@ -225,7 +_,22 @@
+     private int computePreliminarySurfaceLevel(final long key) {
+         int blockX = ColumnPos.getX(key);
+         int blockZ = ColumnPos.getZ(key);
+-        return Mth.floor(this.preliminarySurfaceLevel.compute(new DensityFunction.SinglePointContext(blockX, 0, blockZ)));
++        // Voxel start - share columns outside this chunk between chunks, unless old terrain is blended in
++        int quartX = QuartPos.fromBlock(blockX);
++        int quartZ = QuartPos.fromBlock(blockZ);
++        int x = quartX - this.firstNoiseX;
++        int z = quartZ - this.firstNoiseZ;
++        boolean shared = this.blender.isEmpty() && (x < 0 || z < 0 || x > this.noiseSizeXZ || z > this.noiseSizeXZ);
++        int slot = (quartX & 255) << 8 | quartZ & 255;
++        if (shared && this.surfaceLevels[slot] instanceof RandomState.SurfaceLevel known && known.column() == key) {
++            return known.level();
++        }
++        int level = Mth.floor(this.preliminarySurfaceLevel.compute(new DensityFunction.SinglePointContext(blockX, 0, blockZ)));
++        if (shared) {
++            this.surfaceLevels[slot] = new RandomState.SurfaceLevel(key, level);
++        }
++        return level;
++        // Voxel end
+     }
+ 
+     private void fillSlice(final boolean slice0, final int cellX) {
+@@ -247,6 +_,22 @@
+         this.arrayInterpolationCounter++;
+     }
+ 
++    // Voxel start - GPU terrain
++    /** Decides every block on the GPU, see GpuDensity.run; null when the chunk has to be generated on the CPU. */
++    byte @Nullable [] runGpu(final RandomState randomState, final NoiseGeneratorSettings settings) {
++        if (!GpuDensity.enabled() || !this.blender.isEmpty() || this.cellCountXZ * this.cellWidth != 16) {
++            return null;
++        }
++        GpuDensity program = GpuDensity.get(
++            randomState, settings, this.gpuRouter, this.interpolators,
++            this.cellWidth, this.cellHeight, this.cellCountXZ, this.cellCountY, this.cellNoiseMinY * this.cellHeight
++        );
++        return program == null
++            ? null
++            : program.run(this.interpolators, this.aquifer, this.beardifier, this.firstCellX * this.cellWidth, this.firstCellZ * this.cellWidth);
++    }
++    // Voxel end - GPU terrain
++
+     public void initializeForFirstCellX() {
+         if (this.interpolating) {
+             throw new IllegalStateException("Staring interpolation twice");
+@@ -373,8 +_,22 @@
+     }
+ 
+     protected DensityFunction wrap(final DensityFunction function) {
+-        return this.wrapped.computeIfAbsent(function, this::wrapNew);
+-    }
++        // Voxel start - takes an unwrapped function and wraps its children too, each shared one only once
++        DensityFunction known = this.wrapped.get(function);
++        if (known == null) {
++            this.wrapped.put(function, known = this.wrapNew(function.mapChildren(this.wrapper)));
++        }
++        return known;
++    }
++
++    /** Samples 2D noise once per column, leaves functions that may depend on y alone. */
++    private DensityFunction cacheFlat(final DensityFunction function) {
++        return function instanceof DensityFunctions.ShiftedNoise noise && noise.yScale() == 0.0 && noise.shiftY() instanceof DensityFunctions.Constant
++            && noise.shiftX() instanceof NoiseChunk.FlatCache && noise.shiftZ() instanceof NoiseChunk.FlatCache
++            ? new NoiseChunk.FlatCache(function, true)
++            : function;
++    }
++    // Voxel end
+ 
+     private DensityFunction wrapNew(final DensityFunction function) {
+         return switch (function) {
+@@ -675,6 +_,11 @@
+         private final DensityFunction noiseFiller;
+         private final double[] values;
+         private final int sizeXZ;
++        // Voxel start - remember the last column outside the chunk
++        private boolean hasOutside;
++        private int outsideX, outsideY, outsideZ;
++        private double outsideValue;
++        // Voxel end
+ 
+         private FlatCache(final DensityFunction noiseFiller, final boolean fill) {
+             this.noiseFiller = noiseFiller;
+@@ -700,7 +_,19 @@
+             int quartZ = QuartPos.fromBlock(context.blockZ());
+             int x = quartX - NoiseChunk.this.firstNoiseX;
+             int z = quartZ - NoiseChunk.this.firstNoiseZ;
+-            return x >= 0 && z >= 0 && x < this.sizeXZ && z < this.sizeXZ ? this.values[x + z * this.sizeXZ] : this.noiseFiller.compute(context);
++            // Voxel start - splines ask for the same column many times, remember the last one outside the chunk
++            if (x >= 0 && z >= 0 && x < this.sizeXZ && z < this.sizeXZ) {
++                return this.values[x + z * this.sizeXZ];
++            }
++            if (!this.hasOutside || this.outsideX != context.blockX() || this.outsideY != context.blockY() || this.outsideZ != context.blockZ()) {
++                this.outsideValue = this.noiseFiller.compute(context);
++                this.outsideX = context.blockX();
++                this.outsideY = context.blockY();
++                this.outsideZ = context.blockZ();
++                this.hasOutside = true;
++            }
++            return this.outsideValue;
++            // Voxel end
+         }
+ 
+         @Override

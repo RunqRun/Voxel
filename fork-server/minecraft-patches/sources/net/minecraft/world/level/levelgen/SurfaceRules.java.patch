@@ -1,0 +1,122 @@
+--- a/net/minecraft/world/level/levelgen/SurfaceRules.java
++++ b/net/minecraft/world/level/levelgen/SurfaceRules.java
+@@ -141,6 +_,68 @@
+         return Registry.register(registry, name, codec);
+     }
+ 
++    // Voxel start - drop rules that cannot apply in this chunk
++    private static final SurfaceRules.Condition NEVER = () -> false;
++    private static final SurfaceRules.Condition ALWAYS = () -> true;
++    private static final SurfaceRules.SurfaceRule NOTHING = (blockX, blockY, blockZ) -> null;
++    // Voxel end
++
++    // Voxel start - handle everything below the preliminary surface at once
++    /** The rules that can still apply below the preliminary surface, in order; null when they are not all plain vertical gradients. */
++    static @Nullable List<UndergroundSurface.Rule> undergroundRules(final SurfaceRules.RuleSource source, final SurfaceRules.Context context, final BlockState defaultBlock) {
++        List<UndergroundSurface.Rule> rules = new java.util.ArrayList<>();
++        return collectUnderground(source, context, defaultBlock, rules) ? rules : null;
++    }
++
++    private static boolean collectUnderground(
++        final SurfaceRules.RuleSource source, final SurfaceRules.Context context, final BlockState defaultBlock, final List<UndergroundSurface.Rule> out
++    ) {
++        if (source instanceof SurfaceRules.SequenceRuleSource sequence) {
++            for (SurfaceRules.RuleSource rule : sequence.sequence()) {
++                if (!collectUnderground(rule, context, defaultBlock, out)) {
++                    return false;
++                }
++            }
++            return true;
++        }
++        if (!(source instanceof SurfaceRules.TestRuleSource test)) {
++            return false;
++        }
++        if (test.ifTrue() instanceof SurfaceRules.AbovePreliminarySurface) {
++            return true;
++        }
++        if (test.ifTrue() instanceof SurfaceRules.BiomeConditionSource biome && context.possibleBiomes != null) {
++            return biome.canNeverMatch(context.possibleBiomes)
++                || biome.willAlwaysMatch(context.possibleBiomes) && collectUnderground(test.thenRun(), context, defaultBlock, out);
++        }
++        boolean inverted = test.ifTrue() instanceof SurfaceRules.NotConditionSource;
++        SurfaceRules.ConditionSource condition = test.ifTrue() instanceof SurfaceRules.NotConditionSource not ? not.target() : test.ifTrue();
++        if (!(test.thenRun() instanceof SurfaceRules.BlockRuleSource block) || !UndergroundSurface.interchangeable(defaultBlock, block.resultState())) {
++            return false;
++        }
++        Identifier randomName;
++        int trueAtAndBelow, falseAtAndAbove;
++        if (condition instanceof SurfaceRules.VerticalGradientConditionSource gradient) {
++            randomName = gradient.randomName();
++            trueAtAndBelow = gradient.trueAtAndBelow().resolveY(context.context);
++            falseAtAndAbove = gradient.falseAtAndAbove().resolveY(context.context);
++        } else if (condition instanceof io.papermc.paper.world.worldgen.OptionallyFlatBedrockConditionSource bedrock) {
++            randomName = bedrock.randomName();
++            trueAtAndBelow = bedrock.trueAtAndBelow().resolveY(context.context);
++            falseAtAndAbove = bedrock.falseAtAndAbove().resolveY(context.context);
++            if (context.context.level().paperConfig().environment.generateFlatBedrock) { // same as in its apply()
++                trueAtAndBelow = falseAtAndAbove = bedrock.isRoof() ? Math.max(falseAtAndAbove, trueAtAndBelow) - 1 : Math.min(falseAtAndAbove, trueAtAndBelow);
++            }
++        } else {
++            return false;
++        }
++        out.add(new UndergroundSurface.Rule(
++            block.resultState(), trueAtAndBelow, falseAtAndAbove, context.randomState.getOrCreateRandomFactory(randomName), inverted
++        ));
++        return true;
++    }
++    // Voxel end
++
+     private enum AbovePreliminarySurface implements SurfaceRules.ConditionSource {
+         INSTANCE;
+ 
+@@ -199,11 +_,11 @@
+ 
+             if (ruleContext.possibleBiomes != null) {
+                 if (this.canNeverMatch(ruleContext.possibleBiomes)) {
+-                    return () -> false;
++                    return NEVER; // Voxel - drop rules that cannot apply in this chunk
+                 }
+ 
+                 if (this.willAlwaysMatch(ruleContext.possibleBiomes)) {
+-                    return () -> true;
++                    return ALWAYS; // Voxel - drop rules that cannot apply in this chunk
+                 }
+             }
+ 
+@@ -696,11 +_,17 @@
+ 
+             Builder<SurfaceRules.SurfaceRule> builder = ImmutableList.builder();
+ 
+-            for (SurfaceRules.RuleSource rule : this.sequence) {
+-                builder.add(rule.apply(context));
++            // Voxel start - drop rules that cannot apply in this chunk
++            for (SurfaceRules.RuleSource source : this.sequence) {
++                SurfaceRules.SurfaceRule rule = source.apply(context);
++                if (rule != NOTHING) {
++                    builder.add(rule);
++                }
+             }
+ 
+-            return new SurfaceRules.SequenceRule(builder.build());
++            List<SurfaceRules.SurfaceRule> rules = builder.build();
++            return rules.isEmpty() ? NOTHING : rules.size() == 1 ? rules.getFirst() : new SurfaceRules.SequenceRule(rules);
++            // Voxel end
+         }
+     }
+ 
+@@ -811,7 +_,14 @@
+ 
+         @Override
+         public SurfaceRules.SurfaceRule apply(final SurfaceRules.Context context) {
+-            return new SurfaceRules.TestRule(this.ifTrue.apply(context), this.thenRun.apply(context));
++            // Voxel start - drop rules that cannot apply in this chunk
++            SurfaceRules.Condition condition = this.ifTrue.apply(context);
++            if (condition == NEVER) {
++                return NOTHING;
++            }
++            SurfaceRules.SurfaceRule rule = this.thenRun.apply(context);
++            return rule == NOTHING || condition == ALWAYS ? rule : new SurfaceRules.TestRule(condition, rule);
++            // Voxel end
+         }
+     }
+ 

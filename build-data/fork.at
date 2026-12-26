@@ -1,3 +1,28 @@
 # This file is auto generated, any changes may be overridden!
 # See CONTRIBUTING.md on how to add access transformers.
 public net.minecraft.data.registries.TradeRebalanceRegistries BUILDER
+public net.minecraft.world.level.levelgen.Beardifier affectedBox
+public net.minecraft.world.level.levelgen.DensityFunctions$Ap2
+public net.minecraft.world.level.levelgen.DensityFunctions$Constant
+public net.minecraft.world.level.levelgen.DensityFunctions$IntervalSelect
+public net.minecraft.world.level.levelgen.DensityFunctions$MulOrAdd
+public net.minecraft.world.level.levelgen.DensityFunctions$RangeChoice
+public net.minecraft.world.level.levelgen.DensityFunctions$YClampedGradient
+public net.minecraft.world.level.levelgen.XoroshiroRandomSource$XoroshiroPositionalRandomFactory seedHi
+public net.minecraft.world.level.levelgen.XoroshiroRandomSource$XoroshiroPositionalRandomFactory seedLo
+public net.minecraft.world.level.levelgen.synth.BlendedNoise mainNoise
+public net.minecraft.world.level.levelgen.synth.BlendedNoise maxLimitNoise
+public net.minecraft.world.level.levelgen.synth.BlendedNoise minLimitNoise
+public net.minecraft.world.level.levelgen.synth.BlendedNoise smearScaleMultiplier
+public net.minecraft.world.level.levelgen.synth.BlendedNoise xzFactor
+public net.minecraft.world.level.levelgen.synth.BlendedNoise xzMultiplier
+public net.minecraft.world.level.levelgen.synth.BlendedNoise yFactor
+public net.minecraft.world.level.levelgen.synth.BlendedNoise yMultiplier
+public net.minecraft.world.level.levelgen.synth.ImprovedNoise p
+public net.minecraft.world.level.levelgen.synth.NormalNoise first
+public net.minecraft.world.level.levelgen.synth.NormalNoise second
+public net.minecraft.world.level.levelgen.synth.NormalNoise valueFactor
+public net.minecraft.world.level.levelgen.synth.PerlinNoise amplitudes
+public net.minecraft.world.level.levelgen.synth.PerlinNoise lowestFreqInputFactor
+public net.minecraft.world.level.levelgen.synth.PerlinNoise lowestFreqValueFactor
+public net.minecraft.world.level.levelgen.synth.PerlinNoise noiseLevels

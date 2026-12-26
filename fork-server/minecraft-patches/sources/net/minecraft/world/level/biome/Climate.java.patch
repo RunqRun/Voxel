@@ -1,0 +1,222 @@
+--- a/net/minecraft/world/level/biome/Climate.java
++++ b/net/minecraft/world/level/biome/Climate.java
+@@ -254,10 +_,82 @@
+     protected static final class RTree<T> {
+         private static final int CHILDREN_PER_NODE = 6;
+         private final Climate.RTree.Node<T> root;
+-        private final ThreadLocal<Climate.RTree.@Nullable Leaf<T>> lastResult = new ThreadLocal<>();
++        // Voxel start - leaves share only a few depth ranges, so one search per range answers every depth of a climate
++        private static final int MAX_LAYERS = 8;
++        private final Climate.RTree.@Nullable Layer<T>[] layers;
++        private final ThreadLocal<Climate.RTree.Cache<T>> cache = ThreadLocal.withInitial(Climate.RTree.Cache::new);
++
++        /** The tree with only the leaves of one depth range, in the same order. */
++        private record Layer<T>(Climate.Parameter depth, Climate.RTree.Node<T> root) {
++        }
++
++        private static final class Cache<T> {
++            private Climate.RTree.@Nullable Leaf<T> last;
++            private final long[][] targets = new long[256][];
++            private final Climate.RTree.@Nullable Leaf<T>[] leaves = new Climate.RTree.Leaf[256 * MAX_LAYERS];
++            private final long[] distances = new long[256 * MAX_LAYERS];
++        }
++
++        private static <T> Climate.RTree.@Nullable Layer<T>[] layers(final Climate.RTree.Node<T> root) {
++            java.util.Set<Climate.Parameter> depths = new java.util.LinkedHashSet<>();
++            root.number(0, depths);
++            return depths.size() > MAX_LAYERS
++                ? null
++                : depths.stream().map(depth -> new Climate.RTree.Layer<>(depth, root.withDepth(depth))).toArray(Climate.RTree.Layer[]::new);
++        }
++
++        private static boolean sameClimate(final long @Nullable [] a, final long[] b) {
++            return a != null && a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3] && a[5] == b[5] && a[6] == b[6];
++        }
++
++        /** The first of the leaves closest to target. */
++        private Climate.RTree.Leaf<T> closest(final Climate.RTree.Cache<T> cache, final long[] target, final Climate.DistanceMetric<T> distanceMetric) {
++            if (this.layers == null) {
++                return this.root.search(target, null, Long.MAX_VALUE, distanceMetric);
++            }
++            long hash = 0L;
++            for (int i = 0; i < 7; i++) {
++                hash = i == 4 ? hash : (hash + target[i]) * 0x9E3779B97F4A7C15L;
++            }
++            int slot = (int)(hash >>> 56);
++            if (!sameClimate(cache.targets[slot], target)) {
++                cache.targets[slot] = target;
++                Arrays.fill(cache.leaves, slot * MAX_LAYERS, (slot + 1) * MAX_LAYERS, null);
++            }
++            Climate.RTree.Leaf<T> best = null;
++            long bestDistance = Long.MAX_VALUE;
++            for (int i = 0; i < this.layers.length; i++) {
++                Climate.RTree.Layer<T> layer = this.layers[i];
++                long depthDistance = Mth.square(layer.depth.distance(target[4]));
++                if (depthDistance > bestDistance) {
++                    continue;
++                }
++                int at = slot * MAX_LAYERS + i;
++                Climate.RTree.Leaf<T> leaf = cache.leaves[at];
++                if (leaf == null) {
++                    long[] inside = target.clone();
++                    inside[4] = layer.depth.min();
++                    // one more than the distance of the previous result, to find the first of equally close ones
++                    long limit = cache.last != null && cache.last.parameterSpace[4].equals(layer.depth)
++                        ? distanceMetric.distance(cache.last, inside) + 1L
++                        : Long.MAX_VALUE;
++                    leaf = layer.root.search(inside, null, limit, distanceMetric);
++                    cache.leaves[at] = leaf;
++                    cache.distances[at] = distanceMetric.distance(leaf, inside);
++                }
++                long distance = cache.distances[at] + depthDistance;
++                if (distance < bestDistance || distance == bestDistance && leaf.order < best.order) {
++                    best = leaf;
++                    bestDistance = distance;
++                }
++            }
++            return best;
++        }
++        // Voxel end
+ 
+         private RTree(final Climate.RTree.Node<T> root) {
+             this.root = root;
++            this.layers = layers(root); // Voxel
+         }
+ 
+         public static <T> Climate.RTree<T> create(final List<Pair<Climate.ParameterPoint, T>> values) {
+@@ -394,22 +_,42 @@
+ 
+         public T search(final Climate.TargetPoint target, final Climate.DistanceMetric<T> distanceMetric) {
+             long[] targetArray = target.toParameterArray();
+-            Climate.RTree.Leaf<T> leaf = this.root.search(targetArray, this.lastResult.get(), distanceMetric);
+-            this.lastResult.set(leaf);
+-            return leaf.value;
++            // Voxel start - as before, the previous result wins when it is just as close
++            Climate.RTree.Cache<T> cache = this.cache.get();
++            Climate.RTree.Leaf<T> leaf = this.closest(cache, targetArray, distanceMetric);
++            if (cache.last == null || leaf != cache.last && distanceMetric.distance(leaf, targetArray) < distanceMetric.distance(cache.last, targetArray)) {
++                cache.last = leaf;
++            }
++            return cache.last.value;
++            // Voxel end
+         }
+ 
+         private static final class Leaf<T> extends Climate.RTree.Node<T> {
+             private final T value;
++            private int order; // Voxel - position in the tree
+ 
+             private Leaf(final Climate.ParameterPoint parameterPoint, final T value) {
+                 super(parameterPoint.parameterSpace());
+                 this.value = value;
+             }
+ 
++            // Voxel start
++            @Override
++            protected int number(final int next, final java.util.Set<Climate.Parameter> depths) {
++                this.order = next;
++                depths.add(this.parameterSpace[4]);
++                return next + 1;
++            }
++
++            @Override
++            protected Climate.RTree.@Nullable Node<T> withDepth(final Climate.Parameter depth) {
++                return this.parameterSpace[4].equals(depth) ? this : null;
++            }
++            // Voxel end
++
+             @Override
+             protected Climate.RTree.Leaf<T> search(
+-                final long[] target, final Climate.RTree.@Nullable Leaf<T> candidate, final Climate.DistanceMetric<T> distanceMetric
++                final long[] target, final Climate.RTree.@Nullable Leaf<T> candidate, final long limit, final Climate.DistanceMetric<T> distanceMetric // Voxel - limit
+             ) {
+                 return this;
+             }
+@@ -418,20 +_,37 @@
+         @VisibleForTesting
+         abstract static class Node<T> {
+             protected final Climate.Parameter[] parameterSpace;
++            private final long[] bounds = new long[14]; // Voxel - flat bounds for distance()
+ 
+             protected Node(final List<Climate.Parameter> parameterSpace) {
+                 this.parameterSpace = parameterSpace.toArray(new Climate.Parameter[0]);
++                // Voxel start - flat bounds for distance()
++                for (int i = 0; i < 7; i++) {
++                    this.bounds[i * 2] = this.parameterSpace[i].min();
++                    this.bounds[i * 2 + 1] = this.parameterSpace[i].max();
++                }
++                // Voxel end
+             }
+ 
+-            protected abstract Climate.RTree.Leaf<T> search(
+-                final long[] target, final Climate.RTree.@Nullable Leaf<T> candidate, final Climate.DistanceMetric<T> distanceMetric
++            // Voxel start
++            /** Numbers the leaves from next on in search order, returns the number after them. */
++            protected abstract int number(int next, java.util.Set<Climate.Parameter> depths);
++
++            protected abstract Climate.RTree.@Nullable Node<T> withDepth(Climate.Parameter depth);
++            // Voxel end
++
++            protected abstract Climate.RTree.@Nullable Leaf<T> search(
++                final long[] target, final Climate.RTree.@Nullable Leaf<T> candidate, final long limit, final Climate.DistanceMetric<T> distanceMetric // Voxel - limit
+             );
+ 
+             protected long distance(final long[] target) {
+                 long distance = 0L;
+ 
+                 for (int i = 0; i < 7; i++) {
+-                    distance += Mth.square(this.parameterSpace[i].distance(target[i]));
++                    // Voxel start - flat bounds, same as Parameter.distance
++                    long d = Math.max(Math.max(target[i] - this.bounds[i * 2 + 1], this.bounds[i * 2] - target[i]), 0L);
++                    distance += d * d;
++                    // Voxel end
+                 }
+ 
+                 return distance;
+@@ -455,17 +_,44 @@
+                 this.children = children.toArray(new Climate.RTree.Node[0]);
+             }
+ 
++            // Voxel start
++            @Override
++            protected int number(int next, final java.util.Set<Climate.Parameter> depths) {
++                for (Climate.RTree.Node<T> child : this.children) {
++                    next = child.number(next, depths);
++                }
++                return next;
++            }
++
++            @Override
++            protected Climate.RTree.@Nullable Node<T> withDepth(final Climate.Parameter depth) {
++                List<Climate.RTree.Node<T>> kept = new ArrayList<>();
++                for (Climate.RTree.Node<T> child : this.children) {
++                    Climate.RTree.Node<T> node = child.withDepth(depth);
++                    if (node != null) {
++                        kept.add(node);
++                    }
++                }
++                return kept.size() > 1 ? new Climate.RTree.SubTree<>(kept) : kept.isEmpty() ? null : kept.getFirst();
++            }
++            // Voxel end
++
+             @Override
+             protected Climate.RTree.Leaf<T> search(
+-                final long[] target, final Climate.RTree.@Nullable Leaf<T> candidate, final Climate.DistanceMetric<T> distanceMetric
++                final long[] target, final Climate.RTree.@Nullable Leaf<T> candidate, final long limit, final Climate.DistanceMetric<T> distanceMetric // Voxel - limit
+             ) {
+-                long minDistance = candidate == null ? Long.MAX_VALUE : distanceMetric.distance(candidate, target);
++                long minDistance = limit; // Voxel - the distance of candidate is already known
+                 Climate.RTree.Leaf<T> closestLeaf = candidate;
+ 
+                 for (Climate.RTree.Node<T> child : this.children) {
+                     long childDistance = distanceMetric.distance(child, target);
+                     if (minDistance > childDistance) {
+-                        Climate.RTree.Leaf<T> leaf = child.search(target, closestLeaf, distanceMetric);
++                        Climate.RTree.Leaf<T> leaf = child.search(target, closestLeaf, minDistance, distanceMetric);
++                        // Voxel start - nothing closer than limit
++                        if (leaf == null) {
++                            continue;
++                        }
++                        // Voxel end
+                         long leafDistance = child == leaf ? childDistance : distanceMetric.distance(leaf, target);
+                         if (minDistance > leafDistance) {
+                             minDistance = leafDistance;

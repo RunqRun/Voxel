@@ -1,0 +1,65 @@
+--- a/net/minecraft/world/level/biome/BiomeManager.java
++++ b/net/minecraft/world/level/biome/BiomeManager.java
+@@ -6,6 +_,7 @@
+ import net.minecraft.core.QuartPos;
+ import net.minecraft.util.LinearCongruentialGenerator;
+ import net.minecraft.util.Mth;
++import org.jspecify.annotations.Nullable;
+ 
+ public class BiomeManager {
+     public static final int CHUNK_CENTER_QUART = QuartPos.fromBlock(8);
+@@ -20,6 +_,39 @@
+         this.biomeZoomSeed = seed;
+     }
+ 
++    // Voxel start - most positions are surrounded by a single biome, which needs no distances
++    private static final int CELLS = 256;
++    private boolean remember;
++    private long @Nullable [] cells;
++    private @Nullable Holder<Biome>[] cellBiomes; // null when mixed
++
++    /** For a source whose biomes do not change and that only one thread uses. */
++    public static BiomeManager remembering(final BiomeManager.NoiseBiomeSource noiseBiomeSource, final long seed) {
++        BiomeManager manager = new BiomeManager(noiseBiomeSource, seed);
++        manager.remember = true;
++        return manager;
++    }
++
++    private @Nullable Holder<Biome> onlyBiome(final int x, final int y, final int z) {
++        if (this.cells == null) {
++            this.cells = new long[CELLS]; // position 0 counts as mixed
++            this.cellBiomes = new Holder[CELLS];
++        }
++        long cell = BlockPos.asLong(x, y, z);
++        int slot = (x & 3) << 6 | (z & 3) << 4 | y & 15;
++        if (this.cells[slot] != cell) {
++            Holder<Biome> first = this.noiseBiomeSource.getNoiseBiome(x, y, z);
++            boolean same = true;
++            for (int i = 1; same && i < 8; i++) {
++                same = this.noiseBiomeSource.getNoiseBiome(x + (i >> 2), y + (i >> 1 & 1), z + (i & 1)) == first;
++            }
++            this.cells[slot] = cell;
++            this.cellBiomes[slot] = same ? first : null;
++        }
++        return this.cellBiomes[slot];
++    }
++    // Voxel end
++
+     public static long obfuscateSeed(final long seed) {
+         return Hashing.sha256().hashLong(seed).asLong();
+     }
+@@ -35,6 +_,14 @@
+         int parentX = absX >> 2;
+         int parentY = absY >> 2;
+         int parentZ = absZ >> 2;
++        // Voxel start
++        if (this.remember) {
++            Holder<Biome> only = this.onlyBiome(parentX, parentY, parentZ);
++            if (only != null) {
++                return only;
++            }
++        }
++        // Voxel end
+         double fractX = (absX & 3) / 4.0;
+         double fractY = (absY & 3) / 4.0;
+         double fractZ = (absZ & 3) / 4.0;

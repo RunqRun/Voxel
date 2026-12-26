@@ -1,0 +1,10 @@
+--- a/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/task/ChunkFullTask.java
++++ b/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/task/ChunkFullTask.java
+@@ -68,6 +_,7 @@
+                     PlatformHooks.get().postLoadProtoChunk(world, protoChunk);
+                 });
+                 this.chunkHolder.replaceProtoChunk(new ImposterProtoChunk(chunk, false));
++                fork.voxel.VoxelCommand.GENERATED.increment(); // Voxel - generation speed bar
+             }
+ 
+             ((ChunkSystemLevelChunk)chunk).moonrise$setChunkHolder(this.chunkHolder);

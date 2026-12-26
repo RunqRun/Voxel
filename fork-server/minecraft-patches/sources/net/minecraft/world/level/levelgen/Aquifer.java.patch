@@ -1,0 +1,66 @@
+--- a/net/minecraft/world/level/levelgen/Aquifer.java
++++ b/net/minecraft/world/level/levelgen/Aquifer.java
+@@ -185,19 +_,7 @@
+                         int spacedGridY = yAnchor + y1;
+                         int spacedGridZ = zAnchor + z1;
+                         int index = this.getIndex(spacedGridX, spacedGridY, spacedGridZ);
+-                        long existingLocation = this.aquiferLocationCache[index];
+-                        long location;
+-                        if (existingLocation != Long.MAX_VALUE) {
+-                            location = existingLocation;
+-                        } else {
+-                            RandomSource random = this.positionalRandomFactory.at(spacedGridX, spacedGridY, spacedGridZ);
+-                            location = BlockPos.asLong(
+-                                fromGridX(spacedGridX, random.nextInt(10)),
+-                                fromGridY(spacedGridY, random.nextInt(9)),
+-                                fromGridZ(spacedGridZ, random.nextInt(10))
+-                            );
+-                            this.aquiferLocationCache[index] = location;
+-                        }
++                        long location = this.getLocation(index, spacedGridX, spacedGridY, spacedGridZ); // Voxel - shared with the GPU upload
+ 
+                         int dx = BlockPos.getX(location) - posX;
+                         int dy = BlockPos.getY(location) - posY;
+@@ -292,6 +_,42 @@
+                 return actualFluidState;
+             }
+         }
++
++        // Voxel start - GPU terrain
++        private long getLocation(final int index, final int gridX, final int gridY, final int gridZ) {
++            long location = this.aquiferLocationCache[index];
++            if (location == Long.MAX_VALUE) {
++                RandomSource random = this.positionalRandomFactory.at(gridX, gridY, gridZ);
++                location = BlockPos.asLong(
++                    fromGridX(gridX, random.nextInt(10)), fromGridY(gridY, random.nextInt(9)), fromGridZ(gridZ, random.nextInt(10))
++                );
++                this.aquiferLocationCache[index] = location;
++            }
++            return location;
++        }
++
++        /**
++         * Writes x, y, z (x and z relative to the chunk) and fluid level * 2 + (lava ? 1 : 0) of every cell that blocks from minY to maxY
++         * can reach, in getIndex order. Returns the height above which there are no aquifers.
++         */
++        int writeCells(final java.nio.IntBuffer out, final int originX, final int originZ, final int minY, final int maxY) {
++            int lastRow = gridY(Math.min(maxY, this.skipSamplingAboveY) + 1) + 1;
++            for (int y = gridY(minY + 1) - 1; y <= lastRow; y++) {
++                for (int z = this.minGridZ; z < this.minGridZ + this.gridSizeZ; z++) {
++                    for (int x = this.minGridX; x < this.minGridX + this.gridSizeX; x++) {
++                        int index = this.getIndex(x, y, z);
++                        long location = this.getLocation(index, x, y, z);
++                        Aquifer.FluidStatus status = this.getAquiferStatus(index);
++                        out.put(index * 4, BlockPos.getX(location) - originX);
++                        out.put(index * 4 + 1, BlockPos.getY(location));
++                        out.put(index * 4 + 2, BlockPos.getZ(location) - originZ);
++                        out.put(index * 4 + 3, status.fluidLevel * 2 + (status.fluidType.is(Blocks.LAVA) ? 1 : 0));
++                    }
++                }
++            }
++            return this.skipSamplingAboveY;
++        }
++        // Voxel end - GPU terrain
+ 
+         @Override
+         public boolean shouldScheduleFluidUpdate() {

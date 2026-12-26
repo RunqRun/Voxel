@@ -1,0 +1,59 @@
+--- a/net/minecraft/server/level/WorldGenRegion.java
++++ b/net/minecraft/server/level/WorldGenRegion.java
+@@ -78,6 +_,10 @@
+     private final int centerChunkX;
+     private final int centerChunkZ;
+     private final int writeRadius;
++    // Voxel start - remember the last chunk; only ones we may write to, as no other thread replaces those
++    private @Nullable ChunkAccess lastChunk;
++    private int lastChunkX, lastChunkZ;
++    // Voxel end
+ 
+     // Paper start - rewrite chunk system
+     /**
+@@ -118,7 +_,7 @@
+         this.levelData = level.getLevelData();
+         this.random = level.getChunkSource().randomState().getOrCreateRandomFactory(WORLDGEN_REGION_RANDOM).at(this.center.getPos().getWorldPosition());
+         this.dimensionType = level.dimensionType();
+-        this.biomeManager = new BiomeManager(this, BiomeManager.obfuscateSeed(this.seed));
++        this.biomeManager = BiomeManager.remembering(this, BiomeManager.obfuscateSeed(this.seed)); // Voxel - remembering
+         ChunkPos centerPos = center.getPos();
+         this.centerChunkX = centerPos.x();
+         this.centerChunkZ = centerPos.z();
+@@ -140,7 +_,18 @@
+ 
+     @Override
+     public ChunkAccess getChunk(final int chunkX, final int chunkZ) {
+-        return this.getChunk(chunkX, chunkZ, ChunkStatus.EMPTY);
++        // Voxel start - remember the last chunk
++        if (this.lastChunk != null && this.lastChunkX == chunkX && this.lastChunkZ == chunkZ) {
++            return this.lastChunk;
++        }
++        ChunkAccess chunk = this.getChunk(chunkX, chunkZ, ChunkStatus.EMPTY);
++        if (this.isWithinWriteZone(chunkX, chunkZ)) {
++            this.lastChunk = chunk;
++            this.lastChunkX = chunkX;
++            this.lastChunkZ = chunkZ;
++        }
++        return chunk;
++        // Voxel end
+     }
+ 
+     @Override
+@@ -235,6 +_,16 @@
+     public BiomeManager getBiomeManager() {
+         return this.biomeManager;
+     }
++
++    // Voxel start - the last chunk has its biomes in every step after that one
++    @Override
++    public Holder<Biome> getNoiseBiome(final int quartX, final int quartY, final int quartZ) {
++        return this.lastChunk != null && this.lastChunkX == quartX >> 2 && this.lastChunkZ == quartZ >> 2
++            && this.generatingStep.targetStatus().isAfter(ChunkStatus.BIOMES)
++            ? this.lastChunk.getNoiseBiome(quartX, quartY, quartZ)
++            : WorldGenLevel.super.getNoiseBiome(quartX, quartY, quartZ);
++    }
++    // Voxel end
+ 
+     @Override
+     public Holder<Biome> getUncachedNoiseBiome(final int quartX, final int quartY, final int quartZ) {

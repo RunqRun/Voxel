@@ -1,0 +1,15 @@
+--- a/net/minecraft/world/level/levelgen/RandomState.java
++++ b/net/minecraft/world/level/levelgen/RandomState.java
+@@ -23,6 +_,12 @@
+     private final PositionalRandomFactory oreRandom;
+     private final Map<ResourceKey<NormalNoise.NoiseParameters>, NormalNoise> noiseIntances;
+     private final Map<Identifier, PositionalRandomFactory> positionalRandoms;
++    // Voxel start - neighbouring chunks ask for the same columns; entries are immutable, so races only cost a recalculation
++    record SurfaceLevel(long column, int level) {
++    }
++
++    final SurfaceLevel[] surfaceLevels = new SurfaceLevel[1 << 16];
++    // Voxel end
+ 
+     public static RandomState create(final HolderGetter.Provider holders, final ResourceKey<NoiseGeneratorSettings> noiseSettings, final long seed) {
+         return create(holders.lookupOrThrow(Registries.NOISE_SETTINGS).getOrThrow(noiseSettings).value(), holders.lookupOrThrow(Registries.NOISE), seed);

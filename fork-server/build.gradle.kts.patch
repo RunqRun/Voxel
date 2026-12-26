@@ -40,11 +40,17 @@
  configurations.named(log4jPlugins.compileClasspathConfigurationName) {
      extendsFrom(configurations.compileClasspath.get())
  }
-@@ -109,7 +_,7 @@
+@@ -109,7 +_,13 @@
  }
  
  dependencies {
 -    implementation(project(":paper-api"))
++    // Voxel: GPU terrain noise (OpenCL comes from the GPU driver, only LWJGL core needs natives)
++    implementation("org.lwjgl:lwjgl:3.3.6")
++    implementation("org.lwjgl:lwjgl-opencl:3.3.6")
++    for (os in listOf("macos-arm64", "linux", "windows")) {
++        runtimeOnly("org.lwjgl:lwjgl:3.3.6:natives-$os")
++    }
 +    implementation(project(":fork-api"))
      implementation("ca.spottedleaf:leafpile:1.0.0")
      implementation("org.jline:jline-terminal-ffm:3.27.1") // use ffm on java 22+
