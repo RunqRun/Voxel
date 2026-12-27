@@ -1,11 +1,11 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 724 404" width="724" height="404" role="img" aria-label="密度から地形ができるまでの断面図" font-family="-apple-system, 'Hiragino Sans', 'Noto Sans JP', 'Yu Gothic UI', sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 724 404" width="724" height="404" role="img" aria-label="Cross-section showing how density becomes terrain" font-family="-apple-system, 'Segoe UI', 'Noto Sans', sans-serif">
 <rect x="0" y="0" width="724" height="404" fill="#ffffff" rx="10"/>
-<text x="30" y="30" font-size="14" fill="#24292f" font-weight="bold">1. 角だけノイズを計算</text>
-<text x="30" y="49" font-size="12" fill="#57606a" >cornersカーネル</text>
-<text x="266" y="30" font-size="14" fill="#24292f" font-weight="bold">2. 間を補間</text>
-<text x="266" y="49" font-size="12" fill="#57606a" >blocksカーネル</text>
-<text x="502" y="30" font-size="14" fill="#24292f" font-weight="bold">3. ブロックを決める</text>
-<text x="502" y="49" font-size="12" fill="#57606a" >blocksカーネル</text>
+<text x="30" y="30" font-size="14" fill="#24292f" font-weight="bold">1. Noise at the corners</text>
+<text x="30" y="49" font-size="12" fill="#57606a" >corners kernel</text>
+<text x="266" y="30" font-size="14" fill="#24292f" font-weight="bold">2. Interpolate between</text>
+<text x="266" y="49" font-size="12" fill="#57606a" >blocks kernel</text>
+<text x="502" y="30" font-size="14" fill="#24292f" font-weight="bold">3. Choose the blocks</text>
+<text x="502" y="49" font-size="12" fill="#57606a" >blocks kernel</text>
 <rect x="266" y="340" width="12" height="12" fill="#c4783c" />
 <rect x="502" y="340" width="12" height="12" fill="#8b8b8b" stroke="#ffffff" stroke-opacity=".35" stroke-width=".6"/>
 <rect x="266" y="328" width="12" height="12" fill="#c4783c" />
@@ -813,13 +813,13 @@
 <circle cx="222" cy="160" r="6.5" fill="#e6cab4" stroke="#24292f" stroke-width="1"/>
 <circle cx="222" cy="64" r="6.5" fill="#9abadf" stroke="#24292f" stroke-width="1"/>
 <rect x="30" y="372" width="12" height="12" fill="#c4783c" stroke="#57606a" stroke-width=".6"/>
-<text x="48" y="382" font-size="12" fill="#24292f" >密度がプラス</text>
-<rect x="142" y="372" width="12" height="12" fill="#4682c8" stroke="#57606a" stroke-width=".6"/>
-<text x="160" y="382" font-size="12" fill="#24292f" >密度がマイナス</text>
+<text x="48" y="382" font-size="12" fill="#24292f" >Density above 0</text>
+<rect x="152" y="372" width="12" height="12" fill="#4682c8" stroke="#57606a" stroke-width=".6"/>
+<text x="170" y="382" font-size="12" fill="#24292f" >Density below 0</text>
 <rect x="502" y="372" width="12" height="12" fill="#8b8b8b" stroke="#57606a" stroke-width=".6"/>
-<text x="520" y="382" font-size="12" fill="#24292f" >石</text>
-<rect x="548" y="372" width="12" height="12" fill="#4f86d9" stroke="#57606a" stroke-width=".6"/>
-<text x="566" y="382" font-size="12" fill="#24292f" >水</text>
-<rect x="594" y="372" width="12" height="12" fill="#dcecfb" stroke="#57606a" stroke-width=".6"/>
-<text x="612" y="382" font-size="12" fill="#24292f" >空気</text>
+<text x="520" y="382" font-size="12" fill="#24292f" >Stone</text>
+<rect x="568" y="372" width="12" height="12" fill="#4f86d9" stroke="#57606a" stroke-width=".6"/>
+<text x="586" y="382" font-size="12" fill="#24292f" >Water</text>
+<rect x="634" y="372" width="12" height="12" fill="#dcecfb" stroke="#57606a" stroke-width=".6"/>
+<text x="652" y="382" font-size="12" fill="#24292f" >Air</text>
 </svg>

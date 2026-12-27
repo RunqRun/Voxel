@@ -1,40 +1,40 @@
 # Voxel
 
-Voxelは、地形生成の重い計算をGPUに任せるMinecraftサーバーです。[Paper](https://github.com/PaperMC/Paper) 26.2のフォークで、ワールドの見た目はPaperとほぼ同じまま、新しいチャンクを速く作ることを目指しています。
+Voxel is a Minecraft server that hands the heavy math of terrain generation to the GPU. It is a fork of [Paper](https://github.com/PaperMC/Paper) 26.2 that aims to create new chunks faster while keeping worlds almost identical to Paper's.
 
 ```mermaid
 %%{init: {"themeVariables": {"xyChart": {"plotColorPalette": "#1f883d"}}}}%%
 xychart-beta
-    title "チャンク生成速度（チャンク/秒、高いほど速い）"
+    title "Chunk generation speed (chunks per second, higher is faster)"
     x-axis ["Paper", "Voxel"]
-    y-axis "チャンク/秒" 0 --> 400
+    y-axis "Chunks per second" 0 --> 400
     bar [136, 367]
 ```
 
-MacBook Air（M2、8コア）で、どちらも生成スレッドを6本にして、まだ誰も行ったことのない場所を生成させたときの結果です。だいたい2.7倍になりました。ファンのないマシンなので熱で数字が揺れ、Voxelが330前後まで落ちた回もあります。
+Measured on a MacBook Air (M2, 8 cores) with 6 generation threads for both servers, generating places nobody had visited yet. Voxel was about 2.7 times as fast. This machine has no fan, so heat makes the numbers vary, and some Voxel runs dropped to around 330.
 
-なお、この差はGPUだけで出たものではありません。GPUに移したあとに残ったCPU側の処理も、かなり削っています。どちらも下で説明します。
+The GPU is not the only reason for the difference. Much of the work that stayed on the CPU was trimmed as well. Both parts are explained below.
 
-## なぜGPUなのか
+## Why the GPU?
 
-Minecraftの地形は、「密度」という数値から作られています。空間のどの場所にも密度があって、プラスなら石、マイナスなら空気か水。山も洞窟も、この数値の境目として現れます。
+Minecraft terrain is made from a number called density. Every point in space has one: positive means stone, negative means air or water. Mountains and caves are simply where that number crosses zero.
 
-密度の正体は、細かさの違うノイズを何十枚も重ねたものです。通常世界のチャンク1つは16×16×384で、98,304ブロックあります。その全部について石か空気かを決めるので、計算量はかなりのものになります。
+Density itself is dozens of layers of noise, from coarse to fine, added together. One Overworld chunk is 16×16×384, or 98,304 blocks, and each of them has to be decided. That adds up to a lot of math.
 
-ただ、この計算は隣のブロックの答えを待つ必要がほとんどありません。同じ式を、座標だけ変えて大量に解く。GPUがいちばん得意な形の仕事です。
+Almost none of it has to wait for the answer of a neighboring block, though. It is the same formula solved over and over with different coordinates, which is exactly the kind of work a GPU does best.
 
-## チャンクができるまで
+## How a chunk is made
 
 ```mermaid
 flowchart TD
-    A["バイオームを決める"] --> B["下ごしらえ<br/>ノイズの座標、地下水の配置、建物まわりの補正"]
-    B --> C["corners<br/>格子の角の密度を計算"]
-    C --> D["blocks<br/>全ブロックを石・水・溶岩・空気・鉱脈に決める"]
-    D --> F["surface<br/>地表を整える：草、砂、雪、深層岩、岩盤"]
-    F --> E["結果をチャンクに詰める"]
-    E --> G["洞窟や渓谷を掘る"]
-    G --> H["鉱石、木、花などを置く"]
-    H --> I["光を計算して完成"]
+    A["Choose the biomes"] --> B["Prepare<br/>noise coordinates, aquifer layout, terrain around structures"]
+    B --> C["corners<br/>compute density at the grid corners"]
+    C --> D["blocks<br/>turn every block into stone, water, lava, air or an ore vein"]
+    D --> F["surface<br/>finish the surface: grass, sand, snow, deepslate, bedrock"]
+    F --> E["Pack the result into the chunk"]
+    E --> G["Carve caves and canyons"]
+    G --> H["Place ores, trees, flowers and more"]
+    H --> I["Compute light, done"]
 
     classDef gpu fill:#1f883d,stroke:#116329,color:#ffffff
     classDef cpu fill:#ddf4ff,stroke:#54aeff,color:#0a3069
@@ -42,86 +42,86 @@ flowchart TD
     class A,B,E,G,H,I cpu
 ```
 
-緑がGPU、青がCPUの担当です。GPUとのやりとりは1チャンクにつき1往復だけにしています。細かく何度も往復すると、計算そのものより待ち時間のほうが長くなってしまうからです。
+Green steps run on the GPU, blue steps on the CPU. Each chunk makes only one round trip to the GPU. With many small trips, the waiting would take longer than the math.
 
-## GPUでやっていること
+## What the GPU does
 
-### 1. 地形の式をGPUのプログラムに翻訳する
+### 1. Translate the terrain formula into a GPU program
 
-地形の式は固定ではなく、ワールドの設定やデータパックで変わります。そこでVoxelは、サーバーが持っている式（`DensityFunction` の木構造）をたどって、同じ計算をするOpenCLのプログラムをその場で書き出します。ワールドごとに最初の1回だけコンパイルし、あとは使い回します。
+The terrain formula is not fixed. It changes with the world settings and data packs. So Voxel walks through the formula the server holds (a tree of `DensityFunction` objects) and writes an OpenCL program that does the same math. The program is compiled once per world and then reused.
 
-知らない種類の式が出てきたら無理に翻訳せず、そのワールドは今までどおりCPUで生成します。
+If the formula contains something Voxel does not know, it does not guess. That world is generated on the CPU, as before.
 
-### 2. 角だけ計算して、間を埋める
+### 2. Compute the corners, then fill in between
 
-全ブロックでノイズを計算するのは、GPUでももったいない仕事です。Minecraftはもともと、横4×縦8×奥行き4ブロックの格子の角だけでノイズを計算し、間はなめらかにつないでいます。Voxelも同じやり方です。
+Computing noise for every block would be wasteful even on a GPU. Minecraft already computes it only at the corners of a grid of cells 4 wide, 8 high and 4 deep, and blends smoothly in between. Voxel does the same.
 
-![断面図。格子の角で密度を計算し、間を補間し、プラスなら石、マイナスなら水か空気になる](docs/density.svg)
+![Cross-section: density is computed at the grid corners and interpolated in between; positive becomes stone, negative becomes water or air](docs/density.svg)
 
-図は仕組みを説明するための例で、実際のワールドの断面ではありません。
+The figure is an example that shows the idea, not a slice of a real world.
 
-通常世界なら、角は5×49×5で1,225か所。`corners` がここで重いノイズを計算し、`blocks` が98,304ブロック分の間を埋めます。
+An Overworld chunk has 5×49×5 = 1,225 corners. `corners` computes the heavy noise there, and `blocks` fills in the 98,304 blocks between them.
 
-### 3. 地下水と鉱脈もその場で決める
+### 3. Settle aquifers and ore veins on the spot
 
-`blocks` は、石か空気かを決めるついでに次の2つも片付けます。
+While deciding between stone and air, `blocks` also takes care of two more things.
 
-- **地下水と溶岩だまり**：地下には水源の目印が散らばっていて、各ブロックは近い目印を4つ探します。水位の違う水がぶつかる場所には、仕切りの壁を作ります。
-- **大きな鉱脈**：銅と鉄の巨大な鉱脈です。CPU版と同じ乱数をGPUでも再現しているので、同じ場所に出ます。
+- **Aquifers and lava pools**: Markers for water sources are scattered underground, and each block looks up the 4 nearest ones. Where waters of different levels would meet, a wall is built between them.
+- **Large ore veins**: These are the huge copper and iron veins. The GPU reproduces the random numbers of the CPU version, so the veins appear in the same places.
 
-### 4. 地表を仕上げる
+### 4. Finish the surface
 
-`surface` は、縦の列を上から順に見て、石を草や砂、雪、深層岩などに置き換えます。「砂漠なら砂」「急斜面の雪山なら石」といったルールもワールドの設定で変わるので、地形の式と同じように、その場でGPUのプログラムに翻訳します。
+`surface` walks down each column and replaces stone with grass, sand, snow, deepslate and so on. Rules such as "sand in deserts" or "bare stone on steep snowy mountains" also depend on the world settings, so they are translated into a GPU program just like the terrain formula.
 
-ネザーとエンド、侵食された荒野や凍った海が近いチャンクでは、この仕上げだけをCPUで行います。
+In the Nether, in the End, and in chunks near eroded badlands or frozen oceans, this step alone runs on the CPU.
 
-GPUが返すのは「石」「水」「銅鉱石」といった番号で、1ブロックあたり1バイトです。CPUはそれをチャンクの形式に詰め直すだけで済みます。
+The GPU returns numbers that stand for "stone", "water", "copper ore" and so on, one byte per block. All the CPU has to do is pack them into the chunk format.
 
-### 遠くへ行っても崩れないように
+### Staying accurate far from the origin
 
-GPUの計算には、CPU版より桁数の少ない `float` を使っています。そのまま使うと、原点から何万ブロックも離れたときに座標の細かい部分が消え、地形がガタガタになります。
+The GPU computes with `float`, which has fewer digits than the CPU version. Used naively, the fine part of the coordinates would be lost tens of thousands of blocks from the origin, and the terrain would turn jagged.
 
-そこで、座標を「どのマスにいるか（整数）」と「マスの中のどこか（0〜1の小数）」に分けるところまでは、CPUが桁数の多い `double` で行います。GPUに渡るのはいつも小さな数なので、遠くでも精度が落ちません。
+So the CPU first splits each coordinate, in high-precision `double`, into which cell it is in (an integer) and where inside that cell it is (a fraction from 0 to 1). The GPU only ever sees small numbers, so accuracy holds up far away.
 
-## CPU側で削ったもの
+## What was trimmed on the CPU
 
-地形をGPUに移すと、今度は残りの処理が目立ってきます。そこで、同じ答えを何度も計算しているところを中心に手を入れました。
+Once the terrain had moved to the GPU, the remaining work stood out. Most changes target places that computed the same answer again and again.
 
-| 処理 | 変えたこと |
+| Step | Change |
 |---|---|
-| バイオーム検索 | 地下では深さだけが変わることが多いので、同じ気候の検索結果を使い回す |
-| 地表の仕上げ（CPUで行う場合） | そのチャンクで絶対に当てはまらないルールを先に外す。深い地下は16×16×16の区画単位でまとめて処理する |
-| 地表の高さの予測 | 隣のチャンクが計算した結果を共有する |
-| 建物まわりの地形補正 | 村などの影響が届く範囲のブロックだけを計算する |
-| 鉱石 | 鉱石の塊は重なり合う球でできているので、調べ終えたマスを飛ばす |
-| ジオード | 殻から遠いマスではノイズを計算しない |
+| Biome lookup | Underground, often only the depth changes, so lookups with the same climate reuse the result |
+| Surface (when it runs on the CPU) | Rules that can never apply in the chunk are dropped first. Deep underground is handled in whole 16×16×16 sections |
+| Surface height estimate | Results computed by neighboring chunks are shared |
+| Terrain around structures | Only blocks within reach of villages and similar structures are computed |
+| Ores | An ore blob is made of overlapping spheres, so blocks that were already checked are skipped |
+| Geodes | Noise is not computed for blocks far from the shell |
 
-洞窟掘りや光の計算、木の形を作る処理には手を付けていません。
+Carving caves, computing light and shaping trees are unchanged.
 
-## Paperと同じ地形になるのか
+## Is the terrain the same as Paper's?
 
-ほぼ同じですが、完全に同じではありません。`float` と `double` の差で、石か空気かの境目ぎりぎりのブロックがごくまれに入れ替わります。同じシードでPaperと比べた結果です。
+Almost, but not exactly. Because `float` and `double` differ slightly, a block right on the edge between stone and air very rarely flips. Compared with Paper on the same seed:
 
-| 比べたもの | 違い |
+| Compared | Difference |
 |---|---|
-| 地形のみ（シード12345、約2,500万ブロック） | 1ブロック |
-| バイオーム | なし |
-| 鉱石や木まで含めたもの | 0.014〜0.017% |
+| Terrain only (seed 12345, about 25 million blocks) | 1 block |
+| Biomes | None |
+| Including ores and trees | 0.014–0.017% |
 
-3行目が大きく見えますが、これはGPUのせいではなさそうです。鉱石や木は隣のチャンクにもはみ出すため、チャンクができる順番で結果が少し変わります。Paper同士を比べても0.020%ほど違いました。
+The third row looks large, but the GPU does not seem to be the cause. Ores and trees reach into neighboring chunks, so the result changes slightly with the order in which chunks are generated. Two runs of Paper itself differed by about 0.020%.
 
-## 使い方
+## Usage
 
-### 必要なもの
+### Requirements
 
 - Java 25
-- OpenCLに対応したGPU。なくても動きますが、地形生成はCPUになります
+- A GPU that supports OpenCL. Voxel runs without one, but then terrain is generated on the CPU
 
-動作を確かめたのはApple M2のMacだけです。LinuxとWindows（どちらも64ビットのx86）向けのライブラリも入れてありますが、まだ試していません。Intel Macでは、GPUは使えません。
+Voxel has only been tested on a Mac with an Apple M2. Libraries for Linux and Windows (both 64-bit x86) are included but untested. On Intel Macs the GPU cannot be used.
 
-### ビルド
+### Build
 
-配布用のjarはまだないので、自分でビルドします。
+There is no prebuilt jar yet, so build it yourself.
 
 ```bash
 git clone https://github.com/RunqRun/voxel.git
@@ -130,68 +130,68 @@ cd voxel
 ./gradlew createPaperclipJar
 ```
 
-`fork-server/build/libs/fork-paperclip-26.2.local-SNAPSHOT.jar` ができます。
+This creates `fork-server/build/libs/fork-paperclip-26.2.local-SNAPSHOT.jar`.
 
-### 起動
+### Run
 
-空のフォルダに `server.jar` という名前で置いて、Paperと同じように起動します。
+Put the jar in an empty folder as `server.jar` and start it the same way as Paper.
 
 ```bash
 java -Xmx6G --enable-native-access=ALL-UNNAMED -jar server.jar nogui
 ```
 
-初回は `eula.txt` ができて止まります。[MinecraftのEULA](https://aka.ms/MinecraftEULA)を読み、同意する場合は `eula=true` に書き換えて、もう一度起動してください。最初のチャンクを作るときに `[Voxel GPU] using GPU 0 of 1: Apple M2` のようなログが出れば、GPUを使えています。
+The first start creates `eula.txt` and stops. Read the [Minecraft EULA](https://aka.ms/MinecraftEULA), and if you agree, change the file to `eula=true` and start again. The GPU is in use if a line like `[Voxel GPU] using GPU 0 of 1: Apple M2` appears in the log when the first chunks are generated.
 
-### 設定
+### Configuration
 
-初回起動時に `voxel.yml` ができます。
+The first start creates `voxel.yml`.
 
 ```yaml
 generation:
-  threads: auto        # 生成スレッド数。autoならCPUのコア数の4分の3
+  threads: auto        # generation threads; auto uses three quarters of the CPU cores
 gpu:
-  terrain: true        # 地形生成にGPUを使うか
-  device: 0            # 使うGPUの番号
+  terrain: true        # generate terrain on the GPU
+  device: 0            # which GPU to use
 genbar:
-  interval-seconds: 1  # 生成速度バーの更新間隔（秒）
+  interval-seconds: 1  # how often the generation speed bar updates
 ```
 
-`gpu.device` 以外は、書き換えたあと `/voxel reload` で反映されます。スレッド数は `paper-global.yml` の `worker-threads` ではなく、こちらの値が使われます。
+After editing, `/voxel reload` applies everything except `gpu.device`, which needs a restart. The thread count here is used instead of `worker-threads` in `paper-global.yml`.
 
-同じマシンでゲームも動かしていて重いときは、`threads` を小さくしてみてください。
+If you also play on the same machine and it feels slow, try a smaller `threads` value.
 
-### コマンド
+### Commands
 
-| コマンド | できること |
+| Command | What it does |
 |---|---|
-| `/voxel genbar` | 今の生成速度を画面上のバーに表示する（もう一度打つと消える） |
-| `/voxel feature terrain on` / `off` | GPUとCPUを一時的に切り替える |
-| `/voxel reload` | `voxel.yml` を読み直す |
+| `/voxel genbar` | Show the current generation speed in a bar on screen (run it again to hide it) |
+| `/voxel feature terrain on` / `off` | Switch between GPU and CPU temporarily |
+| `/voxel reload` | Reload `voxel.yml` |
 
-権限は `bukkit.command.voxel` です。
+The permission is `bukkit.command.voxel`.
 
-## 知っておいてほしいこと
+## Good to know
 
-- 速くなるのは新しいチャンクの生成です。生成済みのチャンクの読み込みや、モブやレッドストーンの処理は変わりません。
-- 古いバージョンのワールドと地形をなじませる境目のチャンクは、CPUで生成します。
-- 独自の地形を追加するデータパックでは、まだ試していません。
-- 実験的なプロジェクトです。大事なワールドで使う前に、必ずバックアップを取ってください。
+- Only the generation of new chunks gets faster. Loading existing chunks, mobs and redstone are unchanged.
+- Chunks on the border where worlds from older versions are blended with new terrain are generated on the CPU.
+- Data packs that add their own terrain have not been tested yet.
+- This is an experimental project. Always make a backup before using it on a world you care about.
 
-## コードを読むなら
+## Reading the code
 
-Paper本体のコードは入っておらず、変更点だけをパッチとして置いています。
+Paper's own code is not included. This repository holds only the changes, as patches.
 
-| 場所 | 中身 |
+| Location | Contents |
 |---|---|
-| [`GpuDensity.java`](fork-server/src/main/java/net/minecraft/world/level/levelgen/GpuDensity.java) | GPU処理の本体。式の翻訳、GPUとのやりとり、結果の書き込み |
-| [`GpuSurface.java`](fork-server/src/main/java/net/minecraft/world/level/levelgen/GpuSurface.java) | 地表のルールをGPUのプログラムに翻訳する処理 |
-| [`UndergroundSurface.java`](fork-server/src/main/java/net/minecraft/world/level/levelgen/UndergroundSurface.java) | CPUで深い地下の仕上げをまとめて行う処理 |
-| [`fork/voxel/`](fork-server/src/main/java/fork/voxel) | `voxel.yml` と `/voxel` コマンド |
-| [`minecraft-patches/`](fork-server/minecraft-patches/sources) | Minecraft側への変更 |
-| [`paper-patches/`](fork-server/paper-patches/files) | Paper側への変更 |
+| [`GpuDensity.java`](fork-server/src/main/java/net/minecraft/world/level/levelgen/GpuDensity.java) | The core of the GPU work: translating the formula, talking to the GPU, writing the result |
+| [`GpuSurface.java`](fork-server/src/main/java/net/minecraft/world/level/levelgen/GpuSurface.java) | Translates the surface rules into a GPU program |
+| [`UndergroundSurface.java`](fork-server/src/main/java/net/minecraft/world/level/levelgen/UndergroundSurface.java) | Finishes deep underground sections in bulk on the CPU |
+| [`fork/voxel/`](fork-server/src/main/java/fork/voxel) | `voxel.yml` and the `/voxel` command |
+| [`minecraft-patches/`](fork-server/minecraft-patches/sources) | Changes to Minecraft |
+| [`paper-patches/`](fork-server/paper-patches/files) | Changes to Paper |
 
-GPUの計算を直したときは、起動オプションに `-Dvoxel.gpu.verify=true` を付けると答え合わせができます。同じチャンクをCPUでも作り、食い違ったブロックの数を1,000万ブロックごとにログへ出します（その分、生成は遅くなります）。
+After changing the GPU math, start the server with `-Dvoxel.gpu.verify=true` to check it. Every chunk is then also built on the CPU, and the number of mismatching blocks is logged every 10 million blocks. Generation is slower in this mode.
 
-## これから
+## What's next
 
-まずは地形生成から始めましたが、GPUに向いた処理はほかにもあるはずです。サーバーのいろいろな仕事を、少しずつGPUへ移していくつもりです。
+Terrain generation is only the start. Other server work should suit the GPU too, and the plan is to move more of it over, step by step.

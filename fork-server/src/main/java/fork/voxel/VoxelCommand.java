@@ -45,7 +45,7 @@ public final class VoxelCommand extends Command {
         } else if (args.length >= 2 && args.length <= 3 && args[0].equalsIgnoreCase("feature") && args[1].equalsIgnoreCase("terrain")) {
             terrain(sender, args.length == 3 ? args[2].toLowerCase(Locale.ROOT) : "");
         } else {
-            sender.sendMessage(Component.text("使い方: " + USAGE, NamedTextColor.RED));
+            sender.sendMessage(Component.text("Usage: " + USAGE, NamedTextColor.RED));
         }
         return true;
     }
@@ -64,12 +64,12 @@ public final class VoxelCommand extends Command {
 
     private static void toggleBar(final CommandSender sender) {
         if (!(sender instanceof Player player)) {
-            sender.sendMessage(Component.text("genbarはゲーム内のプレイヤーだけが使えます", NamedTextColor.RED));
+            sender.sendMessage(Component.text("Only players in the game can use genbar", NamedTextColor.RED));
             return;
         }
         if (VIEWERS.remove(player)) {
             player.hideBossBar(BAR);
-            sender.sendMessage(Component.text("生成速度バー: 非表示", NamedTextColor.GRAY));
+            sender.sendMessage(Component.text("Generation speed bar: hidden", NamedTextColor.GRAY));
             return;
         }
         if (VIEWERS.isEmpty()) {
@@ -79,7 +79,7 @@ public final class VoxelCommand extends Command {
         }
         VIEWERS.add(player);
         player.showBossBar(BAR);
-        sender.sendMessage(Component.text("生成速度バー: 表示", NamedTextColor.GREEN));
+        sender.sendMessage(Component.text("Generation speed bar: shown", NamedTextColor.GREEN));
     }
 
     private static void reload(final CommandSender sender) {
@@ -87,12 +87,12 @@ public final class VoxelCommand extends Command {
             VoxelConfig.reload();
         } catch (Exception e) {
             net.minecraft.server.MinecraftServer.LOGGER.error("[Voxel] could not read voxel.yml, keeping the current settings", e);
-            sender.sendMessage(Component.text("voxel.ymlを読めないため、今の設定のままです。詳細はサーバーのログを見てください", NamedTextColor.RED));
+            sender.sendMessage(Component.text("Could not read voxel.yml, so the current settings stay in use. See the server log for details", NamedTextColor.RED));
             return;
         }
         VoxelConfig config = VoxelConfig.current();
         MoonriseCommon.WORKER_POOL.adjustThreadCount(config.generationThreads());
-        sender.sendMessage(Component.text("voxel.ymlを読み直しました｜生成スレッド: " + config.generationThreads(), NamedTextColor.GREEN));
+        sender.sendMessage(Component.text("Reloaded voxel.yml | Generation threads: " + config.generationThreads(), NamedTextColor.GREEN));
         terrain(sender, config.gpuTerrain() ? "on" : "off");
     }
 
@@ -103,7 +103,7 @@ public final class VoxelCommand extends Command {
                     GpuDensity.enable();
                 } catch (IllegalStateException e) {
                     net.minecraft.server.MinecraftServer.LOGGER.error("[Voxel GPU] could not enable GPU terrain, {}", e.getMessage());
-                    sender.sendMessage(Component.text("GPUを使えないため、CPU生成のままです。詳細はサーバーのログを見てください", NamedTextColor.RED));
+                    sender.sendMessage(Component.text("The GPU is not available, so terrain stays on the CPU. See the server log for details", NamedTextColor.RED));
                     return;
                 }
             }
@@ -111,11 +111,11 @@ public final class VoxelCommand extends Command {
             case "" -> {
             }
             default -> {
-                sender.sendMessage(Component.text("使い方: " + USAGE, NamedTextColor.RED));
+                sender.sendMessage(Component.text("Usage: " + USAGE, NamedTextColor.RED));
                 return;
             }
         }
-        sender.sendMessage(Component.text("GPU地形生成: " + (GpuDensity.enabled() ? "ON" : "OFF"), GpuDensity.enabled() ? NamedTextColor.GREEN : NamedTextColor.YELLOW));
+        sender.sendMessage(Component.text("GPU terrain generation: " + (GpuDensity.enabled() ? "ON" : "OFF"), GpuDensity.enabled() ? NamedTextColor.GREEN : NamedTextColor.YELLOW));
     }
 
     /** Called every server tick; refreshes the bar at the configured interval while somebody watches it. */
@@ -145,7 +145,7 @@ public final class VoxelCommand extends Command {
     private static void show(final double perSecond) {
         peak = Math.max(peak, perSecond);
         boolean gpu = GpuDensity.enabled();
-        BAR.name(Component.text(String.format(Locale.ROOT, "生成速度: %.1f チャンク/秒（最高 %.1f）｜地形: %s", perSecond, peak, gpu ? "GPU" : "CPU")));
+        BAR.name(Component.text(String.format(Locale.ROOT, "Generation: %.1f chunks/s (peak %.1f) | Terrain: %s", perSecond, peak, gpu ? "GPU" : "CPU")));
         BAR.progress((float)(perSecond / peak));
         BAR.color(gpu ? BossBar.Color.GREEN : BossBar.Color.BLUE);
     }

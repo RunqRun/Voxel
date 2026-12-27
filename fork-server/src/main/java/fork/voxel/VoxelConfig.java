@@ -13,23 +13,23 @@ public record VoxelConfig(int generationThreads, boolean gpuTerrain, int gpuDevi
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final Path FILE = Path.of("voxel.yml");
     private static final String DEFAULTS = """
-        # Voxelの設定。変更後は /voxel reload で反映されます（gpu.device だけは再起動が必要）。
+        # Voxel settings. Apply changes with /voxel reload (only gpu.device needs a restart).
 
         generation:
-          # チャンク生成に使うスレッド数。auto でCPUのコア数から自動で決めます（コア数の4分の3）。
-          # 同じマシンでゲームも動かして重いときは、数字を指定して減らしてください。
-          # paper-global.yml の worker-threads より、こちらが優先されます。
+          # Threads used to generate chunks. auto uses three quarters of the CPU cores.
+          # Set a smaller number if you also play on this machine and it feels slow.
+          # This is used instead of worker-threads in paper-global.yml.
           threads: auto
 
         gpu:
-          # 地形生成にGPUを使うか。使えるGPUがないときは、自動でCPU生成になります。
-          # /voxel feature terrain on|off での切り替えは一時的で、再起動か reload でこの値に戻ります。
+          # Generate terrain on the GPU. Without a usable GPU, the CPU is used automatically.
+          # /voxel feature terrain on|off is temporary; a restart or reload returns to this value.
           terrain: true
-          # 使うGPUの番号。0が最初のGPUです。
+          # Which GPU to use. 0 is the first one.
           device: 0
 
         genbar:
-          # /voxel genbar の表示を更新する間隔（秒）。
+          # How often /voxel genbar updates, in seconds.
           interval-seconds: 1
         """;
 
