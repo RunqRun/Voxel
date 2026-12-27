@@ -27,19 +27,19 @@ Almost none of it has to wait for the answer of a neighboring block, though. It 
 
 ```mermaid
 flowchart TD
-    A["Choose the biomes"] --> B["Prepare<br/>noise coordinates, aquifer layout, terrain around structures"]
+    A["Choose the biomes"] --> B["Prepare<br/>noise coordinates, aquifer layout, list of nearby structures"]
     B --> C["corners<br/>compute density at the grid corners"]
     C --> D["blocks<br/>turn every block into stone, water, lava, air or an ore vein"]
     D --> F["surface<br/>finish the surface: grass, sand, snow, deepslate, bedrock"]
-    F --> E["Pack the result into the chunk"]
-    E --> G["Carve caves and canyons"]
-    G --> H["Place ores, trees, flowers and more"]
+    F --> G["carve<br/>dig caves and canyons"]
+    G --> E["Pack the result into the chunk"]
+    E --> H["Place ores, trees, flowers and more"]
     H --> I["Compute light, done"]
 
     classDef gpu fill:#1f883d,stroke:#116329,color:#ffffff
     classDef cpu fill:#ddf4ff,stroke:#54aeff,color:#0a3069
-    class C,D,F gpu
-    class A,B,E,G,H,I cpu
+    class C,D,F,G gpu
+    class A,B,E,H,I cpu
 ```
 
 Green steps run on the GPU, blue steps on the CPU. Each chunk makes only one round trip to the GPU. With many small trips, the waiting would take longer than the math.
@@ -64,16 +64,25 @@ An Overworld chunk has 5×49×5 = 1,225 corners. `corners` computes the heavy no
 
 ### 3. Settle aquifers and ore veins on the spot
 
-While deciding between stone and air, `blocks` also takes care of two more things.
+While deciding between stone and air, `blocks` also takes care of three more things.
 
 - **Aquifers and lava pools**: Markers for water sources are scattered underground, and each block looks up the 4 nearest ones. Where waters of different levels would meet, a wall is built between them.
 - **Large ore veins**: These are the huge copper and iron veins. The GPU reproduces the random numbers of the CPU version, so the veins appear in the same places.
+- **Terrain around structures**: Ground is raised under villages and hollowed out around ancient cities. The CPU sends a list of the nearby structure parts, and each block adds up their influence.
 
 ### 4. Finish the surface
 
 `surface` walks down each column and replaces stone with grass, sand, snow, deepslate and so on. Rules such as "sand in deserts" or "bare stone on steep snowy mountains" also depend on the world settings, so they are translated into a GPU program just like the terrain formula.
 
-In the Nether, in the End, and in chunks near eroded badlands or frozen oceans, this step alone runs on the CPU.
+### 5. Dig caves and canyons
+
+Many caves come from the density formula, but the winding tunnels and the canyons are dug afterwards. Each one is a chain of ellipsoids, and every link depends on the random numbers before it, so that walk cannot be split up. It stays on the CPU, which only writes down the list of ellipsoids while the GPU is still busy with the terrain.
+
+`carve` then goes through that list for all 256 columns at once. It digs the blocks inside, fills them with water or lava where the aquifers say so, and puts grass back where a cave breaks through the surface.
+
+In the Nether, in the End, and in chunks near eroded badlands or frozen oceans, steps 4 and 5 run on the CPU.
+
+### 6. Hand back the result
 
 The GPU returns numbers that stand for "stone", "water", "copper ore" and so on, one byte per block. All the CPU has to do is pack them into the chunk format.
 
@@ -92,11 +101,10 @@ Once the terrain had moved to the GPU, the remaining work stood out. Most change
 | Biome lookup | Underground, often only the depth changes, so lookups with the same climate reuse the result |
 | Surface (when it runs on the CPU) | Rules that can never apply in the chunk are dropped first. Deep underground is handled in whole 16×16×16 sections |
 | Surface height estimate | Results computed by neighboring chunks are shared |
-| Terrain around structures | Only blocks within reach of villages and similar structures are computed |
 | Ores | An ore blob is made of overlapping spheres, so blocks that were already checked are skipped |
 | Geodes | Noise is not computed for blocks far from the shell |
 
-Carving caves, computing light and shaping trees are unchanged.
+Computing light and shaping trees are unchanged.
 
 ## Is the terrain the same as Paper's?
 
@@ -106,7 +114,7 @@ Almost, but not exactly. Because `float` and `double` differ slightly, a block r
 |---|---|
 | Terrain only (seed 12345, about 25 million blocks) | 1 block |
 | Biomes | None |
-| Including ores and trees | 0.014–0.017% |
+| Including ores and trees | 0.014–0.020% |
 
 The third row looks large, but the GPU does not seem to be the cause. Ores and trees reach into neighboring chunks, so the result changes slightly with the order in which chunks are generated. Two runs of Paper itself differed by about 0.020%.
 
@@ -185,6 +193,7 @@ Paper's own code is not included. This repository holds only the changes, as pat
 |---|---|
 | [`GpuDensity.java`](fork-server/src/main/java/net/minecraft/world/level/levelgen/GpuDensity.java) | The core of the GPU work: translating the formula, talking to the GPU, writing the result |
 | [`GpuSurface.java`](fork-server/src/main/java/net/minecraft/world/level/levelgen/GpuSurface.java) | Translates the surface rules into a GPU program |
+| [`GpuCarvers.java`](fork-server/src/main/java/net/minecraft/world/level/levelgen/GpuCarvers.java) | Digs caves and canyons on the GPU |
 | [`UndergroundSurface.java`](fork-server/src/main/java/net/minecraft/world/level/levelgen/UndergroundSurface.java) | Finishes deep underground sections in bulk on the CPU |
 | [`fork/voxel/`](fork-server/src/main/java/fork/voxel) | `voxel.yml` and the `/voxel` command |
 | [`minecraft-patches/`](fork-server/minecraft-patches/sources) | Changes to Minecraft |

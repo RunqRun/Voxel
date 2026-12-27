@@ -8,6 +8,7 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderSet;
 import net.minecraft.resources.ResourceKey;
@@ -22,11 +23,13 @@ import org.jspecify.annotations.Nullable;
 
 /**
  * Turns a world's surface rules into the OpenCL kernel "surface", which does the same as SurfaceSystem.buildSurface: one work item
- * walks down one column and replaces the default block. It runs right after the terrain, on the same buffer.
+ * walks down one column and replaces the default block. It runs right after the terrain, on the same buffer. Kernel "carve" follows, see
+ * GpuCarvers: it needs the rules again for the ground below a cave that breaks through grass.
  */
 final class GpuSurface {
-    /** What one chunk needs. region is the one of the noise step, which can already read the biomes of the neighbours. */
-    record Input(WorldGenRegion region, WorldGenerationContext context, Set<Holder<Biome>> possibleBiomes, ChunkAccess chunk, NoiseChunk noiseChunk) {
+    /** What one chunk needs. carvers runs the carver step into its argument. region is the one of the noise step, which can already read the biomes of the neighbours. */
+    record Input(WorldGenRegion region, WorldGenerationContext context, Set<Holder<Biome>> possibleBiomes, ChunkAccess chunk, NoiseChunk noiseChunk,
+        Consumer<GpuCarvers> carvers) {
     }
 
     /** Emits the OpenCL expression of a noise at block x, z and, when is3d, y. */
@@ -127,6 +130,11 @@ final class GpuSurface {
         for (BlockState band : state.surfaceSystem().clayBands) {
             bands.append(this.code(band)).append(',');
         }
+        String column = this.columnVariables + "ulong2 depthRandom = random_at(" + depthRandom + ", blockX, 0, blockZ);\n"
+            + "int surfaceDepth = (int)(" + depthNoise + " * 2.75f + 3.0f + next_float(&depthRandom) * 0.25f);\n" + """
+                int level = levels.x * (16 - x) * (16 - z) + levels.y * x * (16 - z) + levels.z * (16 - x) * z + levels.w * x * z;
+                int minSurface = (level >> 8) + surfaceDepth - 8;
+            """;
         this.source = "#define BIOME_SEED 0x" + Long.toHexString(input.region.getBiomeManager().biomeZoomSeed) + "ul\n"
             + "#define BIOME_MIN_Y (" + this.biomeMinY + ")\n"
             + "constant uchar BANDS[" + state.surfaceSystem().clayBands.length + "] = {" + bands + "};\n"
@@ -137,11 +145,7 @@ final class GpuSurface {
                 int x = get_global_id(0), z = get_global_id(1), blockX = originX + x, blockZ = originZ + z;
                 int y = top_of(out, x, z);
                 if (y < 0) return;
-            """ + this.columnVariables
-            + "ulong2 depthRandom = random_at(" + depthRandom + ", blockX, 0, blockZ);\n"
-            + "int surfaceDepth = (int)(" + depthNoise + " * 2.75f + 3.0f + next_float(&depthRandom) * 0.25f);\n" + """
-                int level = levels.x * (16 - x) * (16 - z) + levels.y * x * (16 - z) + levels.z * (16 - x) * z + levels.w * x * z;
-                int minSurface = (level >> 8) + surfaceDepth - 8;
+            """ + column + """
                 int above = 0, water = INT_MIN, bottom = INT_MAX, steep = -1;
                 for (; y >= 0; y--) {
                     int block = (y * 16 + z) * 16 + x, blockY = MIN_Y + y, old = out[block] & ~UPDATE;
@@ -162,7 +166,14 @@ final class GpuSurface {
                     above++;
                     if (old != SOLID) continue;
                     int below = blockY - bottom + 1, biome = -1, code = SOLID;
-            """ + this.blockVariables + "do {\n" + this.rules + "} while (false);\nif (code != SOLID) out[block] = code;\n}\n}\n";
+            """ + this.blockVariables + "do {\n" + this.rules + "} while (false);\nif (code != SOLID) out[block] = code;\n}\n}\n" + """
+            // SurfaceSystem.topMaterial, -1 when no rule applies
+            int top_material(
+                TABLES, global const uchar *biomes, global uchar *out, ulong never, ulong always, int4 levels, int originX, int originZ,
+                int x, int y, int z, int water
+            ) {
+                int blockX = originX + x, blockY = MIN_Y + y, blockZ = originZ + z, above = 1, below = 1, biome = -1, steep = -1, code = -1;
+            """ + column + this.blockVariables + "do {\n" + this.rules + "} while (false);\nreturn code;\n}\n" + GpuCarvers.kernel(palette);
         if (palette.size() > GpuDensity.UPDATE) {
             throw new UnsupportedOperationException(palette.size() + " different blocks");
         }

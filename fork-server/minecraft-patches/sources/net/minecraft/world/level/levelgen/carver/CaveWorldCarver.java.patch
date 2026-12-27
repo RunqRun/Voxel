@@ -1,0 +1,27 @@
+--- a/net/minecraft/world/level/levelgen/carver/CaveWorldCarver.java
++++ b/net/minecraft/world/level/levelgen/carver/CaveWorldCarver.java
+@@ -44,7 +_,7 @@
+             double horizontalRadiusMultiplier = configuration.horizontalRadiusMultiplier.sample(random);
+             double verticalRadiusMultiplier = configuration.verticalRadiusMultiplier.sample(random);
+             double floorLevel = configuration.floorLevel.sample(random);
+-            WorldCarver.CarveSkipChecker skipChecker = (c, xd, yd, zd, worldY) -> shouldSkip(xd, yd, zd, floorLevel);
++            WorldCarver.CarveSkipChecker skipChecker = new CaveWorldCarver.Floor(floorLevel); // Voxel - GPU terrain
+             int tunnels = 1;
+             if (random.nextInt(4) == 0) {
+                 double yScale = configuration.yScale.sample(random);
+@@ -231,6 +_,15 @@
+             }
+         }
+     }
++
++    // Voxel start - GPU terrain
++    public record Floor(double level) implements WorldCarver.CarveSkipChecker {
++        @Override
++        public boolean shouldSkip(final CarvingContext context, final double xd, final double yd, final double zd, final int y) {
++            return CaveWorldCarver.shouldSkip(xd, yd, zd, this.level);
++        }
++    }
++    // Voxel end - GPU terrain
+ 
+     private static boolean shouldSkip(final double xd, final double yd, final double zd, final double floorLevel) {
+         return yd <= floorLevel || xd * xd + yd * yd + zd * zd >= 1.0;

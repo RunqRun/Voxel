@@ -3,7 +3,6 @@
 public net.minecraft.data.registries.TradeRebalanceRegistries BUILDER
 public net.minecraft.world.level.StructureManager level
 public net.minecraft.world.level.biome.BiomeManager biomeZoomSeed
-public net.minecraft.world.level.levelgen.Beardifier affectedBox
 public net.minecraft.world.level.levelgen.DensityFunctions$Ap2
 public net.minecraft.world.level.levelgen.DensityFunctions$Constant
 public net.minecraft.world.level.levelgen.DensityFunctions$IntervalSelect

@@ -1,114 +1,48 @@
 --- a/net/minecraft/world/level/levelgen/Beardifier.java
 +++ b/net/minecraft/world/level/levelgen/Beardifier.java
-@@ -122,38 +_,87 @@
+@@ -33,7 +_,7 @@
+     public static final Beardifier EMPTY = new Beardifier(List.of(), List.of(), null);
+     private final List<Beardifier.Rigid> pieces;
+     private final List<JigsawJunction> junctions;
+-    private final @Nullable BoundingBox affectedBox;
++    public final @Nullable BoundingBox affectedBox;
  
-         double noiseValue = 0.0;
- 
-+        // Voxel start - moved the terms to methods, for addTo
-         for (Beardifier.Rigid rigid : this.pieces) {
--            BoundingBox box = rigid.box();
--            int groundLevelDelta = rigid.groundLevelDelta();
--            int dx = Math.max(0, Math.max(box.minX() - blockX, blockX - box.maxX()));
--            int dz = Math.max(0, Math.max(box.minZ() - blockZ, blockZ - box.maxZ()));
--            int groundY = box.minY() + groundLevelDelta;
--            int dyToGround = blockY - groundY;
--
--            int dy = switch (rigid.terrainAdjustment()) {
--                case NONE -> 0;
--                case BURY, BEARD_THIN -> dyToGround;
--                case BEARD_BOX -> Math.max(0, Math.max(groundY - blockY, blockY - box.maxY()));
--                case ENCAPSULATE -> Math.max(0, Math.max(box.minY() - blockY, blockY - box.maxY()));
--            };
--
--            noiseValue += switch (rigid.terrainAdjustment()) {
--                case NONE -> 0.0;
--                case BURY -> getBuryContribution(dx, dy / 2.0, dz);
--                case BEARD_THIN, BEARD_BOX -> getBeardContribution(dx, dy, dz, dyToGround) * 0.8;
--                case ENCAPSULATE -> getBuryContribution(dx / 2.0, dy / 2.0, dz / 2.0) * 0.8;
--            };
-+            noiseValue += contribution(rigid, blockX, blockY, blockZ);
-         }
- 
-         for (JigsawJunction junction : this.junctions) {
--            int dx = blockX - junction.getSourceX();
--            int dy = blockY - junction.getSourceGroundY();
--            int dz = blockZ - junction.getSourceZ();
--            noiseValue += getBeardContribution(dx, dy, dz, dy) * 0.4;
-+            noiseValue += contribution(junction, blockX, blockY, blockZ);
-         }
+     public static Beardifier forStructuresInChunk(final StructureManager structureManager, final ChunkPos chunkPos) {
+         List<StructureStart> structureStarts = structureManager.startsForStructure(chunkPos, s -> s.terrainAdaptation() != TerrainAdjustment.NONE);
+@@ -154,6 +_,36 @@
  
          return noiseValue;
      }
 +
-+    private static double contribution(final Beardifier.Rigid rigid, final int blockX, final int blockY, final int blockZ) {
-+        BoundingBox box = rigid.box();
-+        int groundLevelDelta = rigid.groundLevelDelta();
-+        int dx = Math.max(0, Math.max(box.minX() - blockX, blockX - box.maxX()));
-+        int dz = Math.max(0, Math.max(box.minZ() - blockZ, blockZ - box.maxZ()));
-+        int groundY = box.minY() + groundLevelDelta;
-+        int dyToGround = blockY - groundY;
-+
-+        int dy = switch (rigid.terrainAdjustment()) {
-+            case NONE -> 0;
-+            case BURY, BEARD_THIN -> dyToGround;
-+            case BEARD_BOX -> Math.max(0, Math.max(groundY - blockY, blockY - box.maxY()));
-+            case ENCAPSULATE -> Math.max(0, Math.max(box.minY() - blockY, blockY - box.maxY()));
-+        };
-+
-+        return switch (rigid.terrainAdjustment()) {
-+            case NONE -> 0.0;
-+            case BURY -> getBuryContribution(dx, dy / 2.0, dz);
-+            case BEARD_THIN, BEARD_BOX -> getBeardContribution(dx, dy, dz, dyToGround) * 0.8;
-+            case ENCAPSULATE -> getBuryContribution(dx / 2.0, dy / 2.0, dz / 2.0) * 0.8;
-+        };
-+    }
-+
-+    private static double contribution(final JigsawJunction junction, final int blockX, final int blockY, final int blockZ) {
-+        int dx = blockX - junction.getSourceX();
-+        int dy = blockY - junction.getSourceGroundY();
-+        int dz = blockZ - junction.getSourceZ();
-+        return getBeardContribution(dx, dy, dz, dy) * 0.4;
-+    }
-+
-+    /** Adds what compute() returns for a whole chunk to out (y, z, x). Nothing reaches further than 12 blocks, so each piece only visits those. */
-+    public void addTo(final double[] out, final int chunkX, final int minY, final int chunkZ) {
++    // Voxel start - GPU terrain
++    /**
++     * What compute() adds up, 8 ints per part for beard() in GpuDensity: min x, y, z, ground y, max x, y, z and the kind, which is the
++     * ordinal of the terrain adjustment or 5 for a junction. x and z are relative to the chunk.
++     */
++    int[] gpuParts(final int chunkX, final int chunkZ) {
++        int[] out = new int[(this.pieces.size() + this.junctions.size()) * 8];
++        int at = 0;
 +        for (Beardifier.Rigid rigid : this.pieces) {
 +            BoundingBox box = rigid.box();
-+            int groundY = box.minY() + rigid.groundLevelDelta();
-+            this.addTo(
-+                out, chunkX, minY, chunkZ, box.minX(), Math.min(box.minY(), groundY), box.minZ(), box.maxX(), Math.max(box.maxY(), groundY), box.maxZ(),
-+                (x, y, z) -> contribution(rigid, x, y, z)
-+            );
++            out[at++] = box.minX() - chunkX;
++            out[at++] = box.minY();
++            out[at++] = box.minZ() - chunkZ;
++            out[at++] = box.minY() + rigid.groundLevelDelta();
++            out[at++] = box.maxX() - chunkX;
++            out[at++] = box.maxY();
++            out[at++] = box.maxZ() - chunkZ;
++            out[at++] = rigid.terrainAdjustment().ordinal();
 +        }
 +        for (JigsawJunction junction : this.junctions) {
-+            int x0 = junction.getSourceX();
-+            int y0 = junction.getSourceGroundY();
-+            int z0 = junction.getSourceZ();
-+            this.addTo(out, chunkX, minY, chunkZ, x0, y0, z0, x0, y0, z0, (x, y, z) -> contribution(junction, x, y, z));
++            out[at] = junction.getSourceX() - chunkX;
++            out[at + 2] = junction.getSourceZ() - chunkZ;
++            out[at + 3] = junction.getSourceGroundY();
++            out[at + 7] = 5;
++            at += 8;
 +        }
++        return out;
 +    }
-+
-+    private interface Term {
-+        double at(int x, int y, int z);
-+    }
-+
-+    private void addTo(
-+        final double[] out, final int chunkX, final int minY, final int chunkZ,
-+        final int x0, final int y0, final int z0, final int x1, final int y1, final int z1, final Beardifier.Term term
-+    ) {
-+        int fromX = Math.max(x0 - 12, chunkX), toX = Math.min(x1 + 12, chunkX + 15);
-+        int fromZ = Math.max(z0 - 12, chunkZ), toZ = Math.min(z1 + 12, chunkZ + 15);
-+        int fromY = Math.max(Math.max(y0 - 12, this.affectedBox.minY()), minY);
-+        int toY = Math.min(Math.min(y1 + 12, this.affectedBox.maxY()), minY + out.length / 256 - 1);
-+        for (int y = fromY; y <= toY; y++) {
-+            for (int z = fromZ; z <= toZ; z++) {
-+                for (int x = fromX; x <= toX; x++) {
-+                    out[((y - minY) * 16 + z - chunkZ) * 16 + x - chunkX] += term.at(x, y, z);
-+                }
-+            }
-+        }
-+    }
-+    // Voxel end
++    // Voxel end - GPU terrain
  
      @Override
      public double minValue() {

@@ -113,16 +113,33 @@
      }
  
      private void fillSlice(final boolean slice0, final int cellX) {
-@@ -247,6 +_,34 @@
+@@ -247,6 +_,52 @@
          this.arrayInterpolationCounter++;
      }
  
 +    // Voxel start - GPU terrain
 +    /** The surface has been built together with the terrain, so the surface step has nothing left to do. */
-+    // shortcut: not saved. A chunk unloaded between the two steps gets the rules again, which leave a finished surface as it is.
 +    boolean surfaceBuilt;
-+    /** Only while verifying: what the GPU made of terrain and surface, to compare with the CPU. */
-+    byte @Nullable [] expectedSurface;
++    /** The same for the caves and canyons of the carver step. Only with surfaceBuilt. */
++    boolean carversBuilt;
++    /** Only while verifying: what the GPU made of the chunk, to compare with the CPU, and whether that includes the carvers. */
++    byte @Nullable [] expected;
++    boolean expectedCarvers;
++
++    void verifyGpu(final RandomState randomState, final NoiseGeneratorSettings settings, final net.minecraft.world.level.chunk.ProtoChunk chunk) {
++        if (this.expected != null) {
++            this.gpuProgram(randomState, settings, null).verifyChunk(chunk, this.expected, this.expectedCarvers);
++            this.expected = null;
++        }
++    }
++
++    /** The status to save a chunk with: the steps that the GPU has already done must not run again after loading. */
++    public net.minecraft.world.level.chunk.status.ChunkStatus savedStatus(final net.minecraft.world.level.chunk.status.ChunkStatus status) {
++        net.minecraft.world.level.chunk.status.ChunkStatus done = this.carversBuilt
++            ? net.minecraft.world.level.chunk.status.ChunkStatus.CARVERS
++            : net.minecraft.world.level.chunk.status.ChunkStatus.SURFACE;
++        return this.surfaceBuilt && status.isOrAfter(net.minecraft.world.level.chunk.status.ChunkStatus.NOISE) && status.isBefore(done) ? done : status;
++    }
 +
 +    /** Null when the chunk has to be generated on the CPU. */
 +    @Nullable GpuDensity gpuProgram(final RandomState randomState, final NoiseGeneratorSettings settings, final GpuSurface.@Nullable Input surface) {
@@ -138,6 +155,7 @@
 +    /** Decides every block on the GPU, see GpuDensity.run. */
 +    byte[] runGpu(final GpuDensity program, final GpuSurface.@Nullable Input surface) {
 +        this.surfaceBuilt = program.buildsSurface(surface);
++        this.carversBuilt = false; // GpuDensity sets it
 +        return program.run(
 +            this.interpolators, this.aquifer, this.beardifier, this.firstCellX * this.cellWidth, this.firstCellZ * this.cellWidth,
 +            this.surfaceBuilt ? surface : null

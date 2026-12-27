@@ -1,0 +1,29 @@
+--- a/net/minecraft/world/level/levelgen/carver/CanyonWorldCarver.java
++++ b/net/minecraft/world/level/levelgen/carver/CanyonWorldCarver.java
+@@ -121,7 +_,7 @@
+                     horizontalRadius,
+                     verticalRadius,
+                     mask,
+-                    (context1, xd, yd, zd, y1) -> this.shouldSkip(context1, widthFactorPerHeight, xd, yd, zd, y1)
++                    new CanyonWorldCarver.Widths(widthFactorPerHeight) // Voxel - GPU terrain
+                 );
+             }
+         }
+@@ -151,7 +_,16 @@
+         return factor * verticalRadius * Mth.randomBetween(random, 0.75F, 1.0F);
+     }
+ 
+-    private boolean shouldSkip(final CarvingContext context, final float[] widthFactorPerHeight, final double xd, final double yd, final double zd, final int y) {
++    // Voxel start - GPU terrain
++    public record Widths(float[] factors) implements WorldCarver.CarveSkipChecker {
++        @Override
++        public boolean shouldSkip(final CarvingContext context, final double xd, final double yd, final double zd, final int y) {
++            return CanyonWorldCarver.shouldSkip(context, this.factors, xd, yd, zd, y);
++        }
++    }
++    // Voxel end - GPU terrain
++
++    private static boolean shouldSkip(final CarvingContext context, final float[] widthFactorPerHeight, final double xd, final double yd, final double zd, final int y) {
+         int yIndex = y - context.getMinGenY();
+         return (xd * xd + zd * zd) * widthFactorPerHeight[yIndex - 1] + yd * yd / 6.0 >= 1.0;
+     }
