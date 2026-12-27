@@ -38,7 +38,7 @@ import static org.lwjgl.opencl.CL10.*;
  * Compiles a world's density functions to OpenCL and evaluates a whole chunk per dispatch:
  * kernel "corners" fills every interpolator's cell corners, kernel "blocks" interpolates them and
  * decides each block: density, aquifers (same steps as NoiseBasedAquifer.computeSubstance) and ore
- * veins (OreVeinifier). The CPU only packs the result into the chunk. gpu.terrain in voxel.yml enables it at startup,
+ * veins (OreVeinifier). Kernel "surface" then applies the surface rules, see GpuSurface. The CPU only packs the result into the chunk. gpu.terrain in voxel.yml enables it at startup,
  * /voxel feature terrain on|off switches it while running.
  *
  * Coordinates are split into lattice cell + fraction on the CPU in double, so float on the GPU
@@ -65,6 +65,8 @@ public final class GpuDensity {
     private final int cellWidth, cellHeight, cornersXZ, cornersY, minY, lavaBelow;
     private final int points, blocks, interpolatorCount, flatCount, cornerOctaves, aquiferCells;
     private final Octave[] octaves;
+    private final @Nullable GpuSurface surface;
+    private final BlockState[] states;
     private final long program, perms, weights, yCells, yFracs, yFudged;
     private final ThreadLocal<Worker> workers = ThreadLocal.withInitial(Worker::new);
 
@@ -94,7 +96,7 @@ public final class GpuDensity {
     /** Null when the world uses density functions the compiler does not know; it then always uses the CPU. */
     static @Nullable GpuDensity get(
         final RandomState state, final NoiseGeneratorSettings settings, final NoiseRouter router, final List<? extends DensityFunction> interpolators,
-        final int cellWidth, final int cellHeight, final int cellCountXZ, final int cellCountY, final int minY
+        final int cellWidth, final int cellHeight, final int cellCountXZ, final int cellCountY, final int minY, final GpuSurface.@Nullable Input input
     ) {
         Optional<GpuDensity> program = PROGRAMS.get(state);
         if (program == null) {
@@ -102,7 +104,7 @@ public final class GpuDensity {
             synchronized (PROGRAMS) {
                 program = PROGRAMS.get(state);
                 if (program == null) {
-                    PROGRAMS.put(state, program = compile(state, settings, router, interpolators, cellWidth, cellHeight, cellCountXZ, cellCountY, minY));
+                    PROGRAMS.put(state, program = compile(state, settings, router, interpolators, cellWidth, cellHeight, cellCountXZ, cellCountY, minY, input));
                 }
             }
         }
@@ -111,7 +113,7 @@ public final class GpuDensity {
 
     private static Optional<GpuDensity> compile(
         final RandomState state, final NoiseGeneratorSettings settings, final NoiseRouter router, final List<? extends DensityFunction> interpolators,
-        final int cellWidth, final int cellHeight, final int cellCountXZ, final int cellCountY, final int minY
+        final int cellWidth, final int cellHeight, final int cellCountXZ, final int cellCountY, final int minY, final GpuSurface.@Nullable Input input
     ) {
         Compiler compiler = new Compiler(interpolators, cellWidth);
         String source;
@@ -121,15 +123,32 @@ public final class GpuDensity {
             LOGGER.warn("[Voxel GPU] this world stays on the CPU, unsupported: {}", e.getMessage());
             return Optional.empty();
         }
-        GpuDensity result = new GpuDensity(compiler, source, settings, cellWidth, cellHeight, cellCountXZ + 1, cellCountY + 1, minY);
-        LOGGER.info("[Voxel GPU] compiled {} interpolators, {} noise octaves", result.interpolatorCount, result.octaves.length);
+        List<BlockState> palette = palette(settings);
+        GpuSurface surface = null;
+        if (input != null) {
+            int octaves = compiler.octaves.size();
+            try {
+                surface = new GpuSurface(
+                    input, state, settings, minY, cellCountY * cellHeight, (noise, is3d) -> compiler.noise(noise, 1.0, is3d ? 1.0 : 0.0), palette
+                );
+                source += surface.source;
+            } catch (UnsupportedOperationException e) {
+                LOGGER.info("[Voxel GPU] the surface of this world is built on the CPU, unsupported: {}", e.getMessage());
+                compiler.octaves.subList(octaves, compiler.octaves.size()).clear();
+                palette = palette(settings);
+            }
+        }
+        GpuDensity result = new GpuDensity(compiler, source, surface, palette, settings, cellWidth, cellHeight, cellCountXZ + 1, cellCountY + 1, minY);
+        LOGGER.info("[Voxel GPU] compiled {} interpolators, {} noise octaves, surface on the {}", result.interpolatorCount, result.octaves.length, surface == null ? "CPU" : "GPU");
         return Optional.of(result);
     }
 
     private GpuDensity(
-        final Compiler compiler, final String source, final NoiseGeneratorSettings settings,
+        final Compiler compiler, final String source, final @Nullable GpuSurface surface, final List<BlockState> palette, final NoiseGeneratorSettings settings,
         final int cellWidth, final int cellHeight, final int cornersXZ, final int cornersY, final int minY
     ) {
+        this.surface = surface;
+        this.states = palette.toArray(new BlockState[UPDATE]);
         this.cellWidth = cellWidth;
         this.cellHeight = cellHeight;
         this.cornersXZ = cornersXZ;
@@ -192,33 +211,31 @@ public final class GpuDensity {
     /** One code per block, x fastest, then z, then y. The array is reused: valid until this thread's next call. */
     byte[] run(
         final List<? extends DensityFunction> interpolators, final Aquifer aquifer, final DensityFunctions.BeardifierOrMarker beardifier,
-        final int blockX, final int blockZ
+        final int blockX, final int blockZ, final GpuSurface.@Nullable Input input
     ) {
         if (interpolators.size() != this.interpolatorCount) {
             throw new IllegalStateException("[Voxel GPU] chunk has " + interpolators.size() + " interpolators, compiled " + this.interpolatorCount);
         }
-        return this.workers.get().run(new Compiler(interpolators, this.cellWidth).collectFlats(), aquifer, beardifier, blockX, blockZ);
+        return this.workers.get().run(new Compiler(interpolators, this.cellWidth).collectFlats(), aquifer, beardifier, blockX, blockZ, input);
+    }
+
+    /** Whether run() also builds the surface of this chunk. */
+    boolean buildsSurface(final GpuSurface.@Nullable Input input) {
+        return this.surface != null && input != null && GpuSurface.covers(input);
     }
 
     /** Block codes, the same numbers as in the kernel. */
     private static final int AIR = 1, FLUID = 2, LAVA = 3;
     /** Added to the code of a fluid block that has to be ticked once the chunk is loaded. */
-    private static final int UPDATE = 16;
+    static final int UPDATE = 64;
 
-    private static BlockState state(final int code, final NoiseGeneratorSettings settings) {
-        return switch (code & ~UPDATE) {
-            case 0 -> settings.defaultBlock();
-            case AIR -> Blocks.AIR.defaultBlockState();
-            case FLUID -> settings.defaultFluid();
-            case LAVA -> Blocks.LAVA.defaultBlockState();
-            case 4 -> Blocks.COPPER_ORE.defaultBlockState();
-            case 5 -> Blocks.RAW_COPPER_BLOCK.defaultBlockState();
-            case 6 -> Blocks.GRANITE.defaultBlockState();
-            case 7 -> Blocks.DEEPSLATE_IRON_ORE.defaultBlockState();
-            case 8 -> Blocks.RAW_IRON_BLOCK.defaultBlockState();
-            case 9 -> Blocks.TUFF.defaultBlockState();
-            default -> throw new IllegalStateException("[Voxel GPU] unknown block code " + code);
-        };
+    /** Block states by code. The surface rules append theirs. */
+    private static List<BlockState> palette(final NoiseGeneratorSettings settings) {
+        return new ArrayList<>(List.of(
+            settings.defaultBlock(), Blocks.AIR.defaultBlockState(), settings.defaultFluid(), Blocks.LAVA.defaultBlockState(),
+            Blocks.COPPER_ORE.defaultBlockState(), Blocks.RAW_COPPER_BLOCK.defaultBlockState(), Blocks.GRANITE.defaultBlockState(),
+            Blocks.DEEPSLATE_IRON_ORE.defaultBlockState(), Blocks.RAW_IRON_BLOCK.defaultBlockState(), Blocks.TUFF.defaultBlockState()
+        ));
     }
 
     /** NoiseBasedChunkGenerator.createFluidPicker: lava below this height, the default fluid up to sea level. */
@@ -227,8 +244,9 @@ public final class GpuDensity {
     }
 
     /** Writes the result of run() into the chunk: blocks, both worldgen heightmaps and the fluids to update. */
-    static void fill(final ChunkAccess chunk, final byte[] blocks, final NoiseGeneratorSettings settings, final int minY, final int height) {
-        BlockState[] states = new BlockState[UPDATE];
+    void fill(final ChunkAccess chunk, final byte[] blocks) {
+        BlockState[] states = this.states;
+        int minY = this.minY, height = this.blocks / 256;
         int minX = chunk.getPos().getMinBlockX(), minZ = chunk.getPos().getMinBlockZ();
         BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
         int top = 0; // blocks above are air
@@ -240,9 +258,6 @@ public final class GpuDensity {
             int updates = 0;
             for (int code = 0; code < UPDATE; code++) {
                 updates += counts[code + UPDATE];
-                if (counts[code] + counts[code + UPDATE] != 0 && states[code] == null) {
-                    states[code] = state(code, settings);
-                }
             }
             if (counts[AIR] == 4096) {
                 continue;
@@ -327,11 +342,39 @@ public final class GpuDensity {
 
     private static long verified, wrongBlocks, wrongUpdates;
 
-    static synchronized void verify(final int code, final NoiseGeneratorSettings settings, final BlockState state, final boolean update) {
-        wrongBlocks += state(code, settings) != state ? 1 : 0;
+    void verify(final int code, final BlockState state, final boolean update) {
+        synchronized (GpuDensity.class) {
+            this.verifyLocked(code, state, update);
+        }
+    }
+
+    private void verifyLocked(final int code, final BlockState state, final boolean update) {
+        wrongBlocks += this.states[code & ~UPDATE] != state ? 1 : 0;
         wrongUpdates += !state.getFluidState().isEmpty() && update != (code >= UPDATE) ? 1 : 0;
         if (++verified % 10_000_000 == 0) {
             LOGGER.info("[Voxel GPU] verified {} blocks, {} wrong, {} wrong fluid updates", verified, wrongBlocks, wrongUpdates);
+        }
+    }
+
+    private static long verifiedChunks, wrongSurfaceBlocks;
+    private static final Map<String, Integer> WRONG_SURFACE = new java.util.TreeMap<>();
+
+    /** Compares the finished surface of a chunk with what the GPU made of it. */
+    void verifySurface(final ChunkAccess chunk, final byte[] expected) {
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        int minX = chunk.getPos().getMinBlockX(), minZ = chunk.getPos().getMinBlockZ();
+        synchronized (GpuDensity.class) {
+            for (int i = 0; i < expected.length; i++) {
+                BlockState cpu = chunk.getBlockState(pos.set(minX + (i & 15), this.minY + (i >> 8), minZ + (i >> 4 & 15)));
+                BlockState gpu = this.states[expected[i] & ~UPDATE];
+                if (cpu != gpu) {
+                    wrongSurfaceBlocks++;
+                    WRONG_SURFACE.merge(cpu.getBlock() + " -> " + gpu.getBlock(), 1, Integer::sum);
+                }
+            }
+            if (++verifiedChunks % 500 == 0) {
+                LOGGER.info("[Voxel GPU] verified the surface of {} chunks, {} wrong blocks {}", verifiedChunks, wrongSurfaceBlocks, WRONG_SURFACE);
+            }
         }
     }
 
@@ -369,8 +412,21 @@ public final class GpuDensity {
         private final long beardBuffer = Device.buffer(this.beard.capacity());
         private final long resultBuffer = Device.buffer(GpuDensity.this.blocks / 4);
 
+        private final long surfaceKernel;
+        private final ByteBuffer biomes;
+        private final long biomesBuffer;
+
         private Worker() {
             GpuDensity d = GpuDensity.this;
+            int biomeCells = d.surface == null ? 4 : d.surface.biomeCells;
+            this.biomes = MemoryUtil.memCalloc(biomeCells);
+            this.biomesBuffer = Device.buffer((biomeCells + 3) / 4);
+            this.surfaceKernel = d.surface == null ? 0L : Device.kernel(d.program, "surface");
+            if (d.surface != null) {
+                args(
+                    this.surfaceKernel, d.perms, d.weights, this.cellsBuffer, this.fracsBuffer, d.yCells, d.yFracs, d.yFudged, this.biomesBuffer, this.resultBuffer
+                );
+            }
             args(this.cornerKernel, d.perms, d.weights, this.cellsBuffer, this.fracsBuffer, d.yCells, d.yFracs, d.yFudged, this.flatBuffer, this.cornersBuffer);
             args(
                 this.blockKernel, d.perms, d.weights, this.cellsBuffer, this.fracsBuffer, d.yCells, d.yFracs, d.yFudged,
@@ -385,7 +441,8 @@ public final class GpuDensity {
         }
 
         private byte[] run(
-            final List<DensityFunction> flats, final Aquifer aquifer, final DensityFunctions.BeardifierOrMarker beardifier, final int blockX, final int blockZ
+            final List<DensityFunction> flats, final Aquifer aquifer, final DensityFunctions.BeardifierOrMarker beardifier, final int blockX, final int blockZ,
+            final GpuSurface.@Nullable Input input
         ) {
             GpuDensity d = GpuDensity.this;
             int n = d.cornersXZ;
@@ -428,9 +485,33 @@ public final class GpuDensity {
                 check(clEnqueueNDRangeKernel(this.queue, this.cornerKernel, 3, null, stack.pointers(n, d.cornersY, n), null, null, null));
                 check(clEnqueueNDRangeKernel(this.queue, this.blockKernel, 3, null, stack.pointers(16, 16, d.blocks / 256), null, null, null));
             }
+            if (input != null) {
+                this.surface(input, blockX, blockZ);
+            }
             check(clEnqueueReadBuffer(this.queue, this.resultBuffer, true, 0, this.result, null, null));
             this.result.get(0, this.blocks);
             return this.blocks;
+        }
+
+        private void surface(final GpuSurface.Input input, final int blockX, final int blockZ) {
+            GpuSurface surface = GpuDensity.this.surface;
+            long never = surface.matching(input.possibleBiomes(), false), always = surface.matching(input.possibleBiomes(), true);
+            if (surface.needsBiomes(never, always)) {
+                surface.writeBiomes(input, this.biomes);
+                check(clEnqueueWriteBuffer(this.queue, this.biomesBuffer, false, 0, this.biomes, null, null));
+            }
+            check(clSetKernelArg1l(this.surfaceKernel, 9, never));
+            check(clSetKernelArg1l(this.surfaceKernel, 10, always));
+            check(clSetKernelArg4i(
+                this.surfaceKernel, 11,
+                input.noiseChunk().preliminarySurfaceLevel(blockX, blockZ), input.noiseChunk().preliminarySurfaceLevel(blockX + 16, blockZ),
+                input.noiseChunk().preliminarySurfaceLevel(blockX, blockZ + 16), input.noiseChunk().preliminarySurfaceLevel(blockX + 16, blockZ + 16)
+            ));
+            check(clSetKernelArg1i(this.surfaceKernel, 12, blockX));
+            check(clSetKernelArg1i(this.surfaceKernel, 13, blockZ));
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                check(clEnqueueNDRangeKernel(this.queue, this.surfaceKernel, 2, null, stack.pointers(16, 16), null, null, null));
+            }
         }
 
         /** Density that structures add around them; false when none is near. */
@@ -605,7 +686,7 @@ public final class GpuDensity {
             #define AIR 1
             #define FLUID 2
             #define LAVA 3
-            #define UPDATE 16
+            #define UPDATE 64
             int global_fluid(int y) { return y < LAVA_BELOW ? LAVA : y < SEA_LEVEL ? FLUID : AIR; }
             // status = fluid level * 2 + (lava ? 1 : 0)
             int fluid_at(int status, int y) { return y < (status >> 1) ? ((status & 1) ? LAVA : FLUID) : AIR; }
@@ -620,10 +701,10 @@ public final class GpuDensity {
                 inside += 3.0f;
                 return inside > 0.0f ? inside / 3.0f : inside / 10.0f;
             }
-            ulong2 random_at(int x, int y, int z) {
+            ulong2 random_at(ulong lo, ulong hi, int x, int y, int z) {
                 ulong seed = (ulong)(long)(int)((uint)x * 3129871u) ^ (ulong)(long)z * 116129781ul ^ (ulong)(long)y;
                 seed = seed * seed * 42317861ul + seed * 11ul;
-                return (ulong2)((ulong)((long)seed >> 16) ^ ORE_SEED_LO, ORE_SEED_HI);
+                return (ulong2)((ulong)((long)seed >> 16) ^ lo, hi);
             }
             float next_float(ulong2 *s) {
                 ulong a = s->x, b = s->y;
@@ -782,7 +863,7 @@ public final class GpuDensity {
                     float veininess = fabs(toggle);
                     int edge = copper ? min(50 - blockY, blockY) : min(-8 - blockY, blockY + 60);
                     if (edge >= 0 && veininess + gradient(edge, 0.0f, 20.0f, -0.2f, 0.0f) >= 0.4f) {
-                        ulong2 random = random_at(originX + x, blockY, originZ + z);
+                        ulong2 random = random_at(ORE_SEED_LO, ORE_SEED_HI, originX + x, blockY, originZ + z);
                         if (next_float(&random) <= 0.7f) {
                             float ridged = 0.0f;
                     """);

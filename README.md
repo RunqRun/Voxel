@@ -30,16 +30,16 @@ flowchart TD
     A["バイオームを決める"] --> B["下ごしらえ<br/>ノイズの座標、地下水の配置、建物まわりの補正"]
     B --> C["corners<br/>格子の角の密度を計算"]
     C --> D["blocks<br/>全ブロックを石・水・溶岩・空気・鉱脈に決める"]
-    D --> E["結果をチャンクに詰める"]
-    E --> F["地表を整える<br/>草、砂、深層岩、岩盤"]
-    F --> G["洞窟や渓谷を掘る"]
+    D --> F["surface<br/>地表を整える：草、砂、雪、深層岩、岩盤"]
+    F --> E["結果をチャンクに詰める"]
+    E --> G["洞窟や渓谷を掘る"]
     G --> H["鉱石、木、花などを置く"]
     H --> I["光を計算して完成"]
 
     classDef gpu fill:#1f883d,stroke:#116329,color:#ffffff
     classDef cpu fill:#ddf4ff,stroke:#54aeff,color:#0a3069
-    class C,D gpu
-    class A,B,E,F,G,H,I cpu
+    class C,D,F gpu
+    class A,B,E,G,H,I cpu
 ```
 
 緑がGPU、青がCPUの担当です。GPUとのやりとりは1チャンクにつき1往復だけにしています。細かく何度も往復すると、計算そのものより待ち時間のほうが長くなってしまうからです。
@@ -69,6 +69,12 @@ flowchart TD
 - **地下水と溶岩だまり**：地下には水源の目印が散らばっていて、各ブロックは近い目印を4つ探します。水位の違う水がぶつかる場所には、仕切りの壁を作ります。
 - **大きな鉱脈**：銅と鉄の巨大な鉱脈です。CPU版と同じ乱数をGPUでも再現しているので、同じ場所に出ます。
 
+### 4. 地表を仕上げる
+
+`surface` は、縦の列を上から順に見て、石を草や砂、雪、深層岩などに置き換えます。「砂漠なら砂」「急斜面の雪山なら石」といったルールもワールドの設定で変わるので、地形の式と同じように、その場でGPUのプログラムに翻訳します。
+
+ネザーとエンド、侵食された荒野や凍った海が近いチャンクでは、この仕上げだけをCPUで行います。
+
 GPUが返すのは「石」「水」「銅鉱石」といった番号で、1ブロックあたり1バイトです。CPUはそれをチャンクの形式に詰め直すだけで済みます。
 
 ### 遠くへ行っても崩れないように
@@ -84,7 +90,7 @@ GPUの計算には、CPU版より桁数の少ない `float` を使っていま�
 | 処理 | 変えたこと |
 |---|---|
 | バイオーム検索 | 地下では深さだけが変わることが多いので、同じ気候の検索結果を使い回す |
-| 地表の仕上げ | そのチャンクで絶対に当てはまらないルールを先に外す。深い地下は16×16×16の区画単位でまとめて処理する |
+| 地表の仕上げ（CPUで行う場合） | そのチャンクで絶対に当てはまらないルールを先に外す。深い地下は16×16×16の区画単位でまとめて処理する |
 | 地表の高さの予測 | 隣のチャンクが計算した結果を共有する |
 | 建物まわりの地形補正 | 村などの影響が届く範囲のブロックだけを計算する |
 | 鉱石 | 鉱石の塊は重なり合う球でできているので、調べ終えたマスを飛ばす |
@@ -178,7 +184,8 @@ Paper本体のコードは入っておらず、変更点だけをパッチとし
 | 場所 | 中身 |
 |---|---|
 | [`GpuDensity.java`](fork-server/src/main/java/net/minecraft/world/level/levelgen/GpuDensity.java) | GPU処理の本体。式の翻訳、GPUとのやりとり、結果の書き込み |
-| [`UndergroundSurface.java`](fork-server/src/main/java/net/minecraft/world/level/levelgen/UndergroundSurface.java) | 深い地下の仕上げをまとめて行う処理 |
+| [`GpuSurface.java`](fork-server/src/main/java/net/minecraft/world/level/levelgen/GpuSurface.java) | 地表のルールをGPUのプログラムに翻訳する処理 |
+| [`UndergroundSurface.java`](fork-server/src/main/java/net/minecraft/world/level/levelgen/UndergroundSurface.java) | CPUで深い地下の仕上げをまとめて行う処理 |
 | [`fork/voxel/`](fork-server/src/main/java/fork/voxel) | `voxel.yml` と `/voxel` コマンド |
 | [`minecraft-patches/`](fork-server/minecraft-patches/sources) | Minecraft側への変更 |
 | [`paper-patches/`](fork-server/paper-patches/files) | Paper側への変更 |

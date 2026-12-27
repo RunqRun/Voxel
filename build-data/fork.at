@@ -1,6 +1,8 @@
 # This file is auto generated, any changes may be overridden!
 # See CONTRIBUTING.md on how to add access transformers.
 public net.minecraft.data.registries.TradeRebalanceRegistries BUILDER
+public net.minecraft.world.level.StructureManager level
+public net.minecraft.world.level.biome.BiomeManager biomeZoomSeed
 public net.minecraft.world.level.levelgen.Beardifier affectedBox
 public net.minecraft.world.level.levelgen.DensityFunctions$Ap2
 public net.minecraft.world.level.levelgen.DensityFunctions$Constant
@@ -8,6 +10,24 @@ public net.minecraft.world.level.levelgen.DensityFunctions$IntervalSelect
 public net.minecraft.world.level.levelgen.DensityFunctions$MulOrAdd
 public net.minecraft.world.level.levelgen.DensityFunctions$RangeChoice
 public net.minecraft.world.level.levelgen.DensityFunctions$YClampedGradient
+public net.minecraft.world.level.levelgen.RandomState random
+public net.minecraft.world.level.levelgen.SurfaceRules$AbovePreliminarySurface
+public net.minecraft.world.level.levelgen.SurfaceRules$Bandlands
+public net.minecraft.world.level.levelgen.SurfaceRules$BiomeConditionSource
+public net.minecraft.world.level.levelgen.SurfaceRules$BlockRuleSource
+public net.minecraft.world.level.levelgen.SurfaceRules$Hole
+public net.minecraft.world.level.levelgen.SurfaceRules$NoiseThresholdConditionSource
+public net.minecraft.world.level.levelgen.SurfaceRules$NotConditionSource
+public net.minecraft.world.level.levelgen.SurfaceRules$SequenceRuleSource
+public net.minecraft.world.level.levelgen.SurfaceRules$Steep
+public net.minecraft.world.level.levelgen.SurfaceRules$StoneDepthCheck
+public net.minecraft.world.level.levelgen.SurfaceRules$Temperature
+public net.minecraft.world.level.levelgen.SurfaceRules$TestRuleSource
+public net.minecraft.world.level.levelgen.SurfaceRules$VerticalGradientConditionSource
+public net.minecraft.world.level.levelgen.SurfaceRules$WaterConditionSource
+public net.minecraft.world.level.levelgen.SurfaceRules$YConditionSource
+public net.minecraft.world.level.levelgen.SurfaceSystem clayBands
+public net.minecraft.world.level.levelgen.SurfaceSystem clayBandsOffsetNoise
 public net.minecraft.world.level.levelgen.XoroshiroRandomSource$XoroshiroPositionalRandomFactory seedHi
 public net.minecraft.world.level.levelgen.XoroshiroRandomSource$XoroshiroPositionalRandomFactory seedLo
 public net.minecraft.world.level.levelgen.synth.BlendedNoise mainNoise

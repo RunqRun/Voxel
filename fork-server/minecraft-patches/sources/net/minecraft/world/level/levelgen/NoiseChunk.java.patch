@@ -113,23 +113,35 @@
      }
  
      private void fillSlice(final boolean slice0, final int cellX) {
-@@ -247,6 +_,22 @@
+@@ -247,6 +_,34 @@
          this.arrayInterpolationCounter++;
      }
  
 +    // Voxel start - GPU terrain
-+    /** Decides every block on the GPU, see GpuDensity.run; null when the chunk has to be generated on the CPU. */
-+    byte @Nullable [] runGpu(final RandomState randomState, final NoiseGeneratorSettings settings) {
++    /** The surface has been built together with the terrain, so the surface step has nothing left to do. */
++    // shortcut: not saved. A chunk unloaded between the two steps gets the rules again, which leave a finished surface as it is.
++    boolean surfaceBuilt;
++    /** Only while verifying: what the GPU made of terrain and surface, to compare with the CPU. */
++    byte @Nullable [] expectedSurface;
++
++    /** Null when the chunk has to be generated on the CPU. */
++    @Nullable GpuDensity gpuProgram(final RandomState randomState, final NoiseGeneratorSettings settings, final GpuSurface.@Nullable Input surface) {
 +        if (!GpuDensity.enabled() || !this.blender.isEmpty() || this.cellCountXZ * this.cellWidth != 16) {
 +            return null;
 +        }
-+        GpuDensity program = GpuDensity.get(
++        return GpuDensity.get(
 +            randomState, settings, this.gpuRouter, this.interpolators,
-+            this.cellWidth, this.cellHeight, this.cellCountXZ, this.cellCountY, this.cellNoiseMinY * this.cellHeight
++            this.cellWidth, this.cellHeight, this.cellCountXZ, this.cellCountY, this.cellNoiseMinY * this.cellHeight, surface
 +        );
-+        return program == null
-+            ? null
-+            : program.run(this.interpolators, this.aquifer, this.beardifier, this.firstCellX * this.cellWidth, this.firstCellZ * this.cellWidth);
++    }
++
++    /** Decides every block on the GPU, see GpuDensity.run. */
++    byte[] runGpu(final GpuDensity program, final GpuSurface.@Nullable Input surface) {
++        this.surfaceBuilt = program.buildsSurface(surface);
++        return program.run(
++            this.interpolators, this.aquifer, this.beardifier, this.firstCellX * this.cellWidth, this.firstCellZ * this.cellWidth,
++            this.surfaceBuilt ? surface : null
++        );
 +    }
 +    // Voxel end - GPU terrain
 +

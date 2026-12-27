@@ -1,13 +1,65 @@
 --- a/net/minecraft/world/level/levelgen/NoiseBasedChunkGenerator.java
 +++ b/net/minecraft/world/level/levelgen/NoiseBasedChunkGenerator.java
-@@ -396,6 +_,13 @@
+@@ -265,6 +_,11 @@
+     @Override
+     public void buildSurface(final WorldGenRegion region, final StructureManager structureManager, final RandomState randomState, final ChunkAccess protoChunk) {
+         if (!SharedConstants.debugVoidTerrain(protoChunk.getPos()) && !SharedConstants.DEBUG_DISABLE_SURFACE) {
++            // Voxel start - GPU terrain
++            if (protoChunk.getOrCreateNoiseChunk(chunk -> this.createNoiseChunk(chunk, structureManager, Blender.of(region), randomState)).surfaceBuilt) {
++                return;
++            }
++            // Voxel end - GPU terrain
+             WorldGenerationContext context = new WorldGenerationContext(this, region, region.getMinecraftWorld()); // Paper - Flat bedrock generator settings
+             Set<Holder<Biome>> possibleBiomes = collectPossibleBiomes(region, 1);
+             this.buildSurface(protoChunk, context, randomState, structureManager, region.getBiomeManager(), Blender.of(region), possibleBiomes);
+@@ -298,6 +_,12 @@
+         NoiseGeneratorSettings settings = this.settings.value();
+         randomState.surfaceSystem()
+             .buildSurface(randomState, biomeManager, settings.useLegacyRandomSource(), context, protoChunk, noiseChunk, settings.surfaceRule(), possibleBiomes);
++        // Voxel start - GPU terrain
++        if (noiseChunk.expectedSurface != null) {
++            noiseChunk.gpuProgram(randomState, settings, null).verifySurface(protoChunk, noiseChunk.expectedSurface);
++            noiseChunk.expectedSurface = null;
++        }
++        // Voxel end - GPU terrain
+     }
+ 
+     @Override
+@@ -381,6 +_,21 @@
+         }, Runnable::run); // Paper - rewrite chunk system
+     }
+ 
++    // Voxel start - GPU terrain
++    /** Null when something may happen between the terrain and the surface, or when either is turned off: then the surface step builds it. */
++    private GpuSurface.@Nullable Input gpuSurface(final StructureManager structureManager, final ChunkAccess chunk, final NoiseChunk noiseChunk) {
++        if (!GpuDensity.enabled() || SharedConstants.DEBUG_DISABLE_SURFACE
++            || !(structureManager.level instanceof WorldGenRegion region)
++            || region.getMinecraftWorld().getChunkSource().getGenerator() != this // a plugin's generator calls the steps itself
++            || !(chunk instanceof net.minecraft.world.level.chunk.ProtoChunk proto) || proto.getBelowZeroRetrogen() != null
++            || SharedConstants.debugVoidTerrain(chunk.getPos())) {
++            return null;
++        }
++        WorldGenerationContext context = new WorldGenerationContext(this, region, region.getMinecraftWorld());
++        return new GpuSurface.Input(region, context, collectPossibleBiomes(region, 1), chunk, noiseChunk);
++    }
++    // Voxel end - GPU terrain
++
+     private ChunkAccess doFill(
+         final Blender blender,
+         final StructureManager structureManager,
+@@ -396,6 +_,18 @@
          int chunkStartBlockX = chunkPos.getMinBlockX();
          int chunkStartBlockZ = chunkPos.getMinBlockZ();
          Aquifer aquifer = noiseChunk.aquifer();
 +        // Voxel start - GPU terrain
-+        byte[] gpuBlocks = noiseChunk.runGpu(randomState, this.settings.value());
++        GpuSurface.Input surface = this.gpuSurface(structureManager, centerChunk, noiseChunk);
++        GpuDensity gpu = noiseChunk.gpuProgram(randomState, this.settings.value(), surface);
++        if (GpuDensity.VERIFY && gpu != null && gpu.buildsSurface(surface)) {
++            noiseChunk.expectedSurface = noiseChunk.runGpu(gpu, surface).clone();
++        }
++        byte[] gpuBlocks = gpu == null ? null : noiseChunk.runGpu(gpu, GpuDensity.VERIFY ? null : surface);
 +        if (gpuBlocks != null && !GpuDensity.VERIFY) {
-+            GpuDensity.fill(centerChunk, gpuBlocks, this.settings.value(), cellMinY * noiseChunk.cellHeight(), cellCountY * noiseChunk.cellHeight());
++            gpu.fill(centerChunk, gpuBlocks);
 +            return centerChunk;
 +        }
 +        // Voxel end - GPU terrain
@@ -21,7 +73,7 @@
 +                                // Voxel start - GPU terrain
 +                                if (gpuBlocks != null) {
 +                                    int at = ((posY - cellMinY * cellHeight) * 16 + zInSection) * 16 + xInSection;
-+                                    GpuDensity.verify(gpuBlocks[at], this.settings.value(), state, aquifer.shouldScheduleFluidUpdate());
++                                    gpu.verify(gpuBlocks[at], state, aquifer.shouldScheduleFluidUpdate());
 +                                }
 +                                // Voxel end - GPU terrain
                                  state = this.debugPreliminarySurfaceLevel(noiseChunk, posX, posY, posZ, state);
