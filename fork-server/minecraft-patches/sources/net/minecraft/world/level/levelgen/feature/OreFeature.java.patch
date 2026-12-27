@@ -3,9 +3,9 @@
 @@ -1,7 +_,6 @@
  package net.minecraft.world.level.levelgen.feature;
  
- import com.mojang.serialization.Codec;
+ import com.mojang.serialization.MapCodec;
 -import java.util.BitSet;
- import java.util.function.Function;
+ import java.util.List;
  import net.minecraft.core.BlockPos;
  import net.minecraft.core.SectionPos;
 @@ -10,6 +_,7 @@
@@ -13,10 +13,10 @@
  import net.minecraft.world.level.block.state.BlockState;
  import net.minecraft.world.level.chunk.BulkSectionAccess;
 +import net.minecraft.world.level.chunk.ChunkAccess;
+ import net.minecraft.world.level.chunk.ChunkGenerator;
  import net.minecraft.world.level.chunk.LevelChunkSection;
  import net.minecraft.world.level.levelgen.Heightmap;
- import net.minecraft.world.level.levelgen.feature.configurations.OreConfiguration;
-@@ -41,9 +_,15 @@
+@@ -53,9 +_,15 @@
          int sizeXZ = 2 * (Mth.ceil(spreadXY) + maxRadius);
          int sizeY = 2 * (2 + maxRadius);
  
@@ -30,19 +30,19 @@
 +                }
 +                if (yStart <= chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, xprobe & 15, zprobe & 15) + 1) {
 +                    // Voxel end
-                     return this.doPlace(level, random, config, x0, x1, z0, z1, y0, y1, xStart, yStart, zStart, sizeXZ, sizeY);
+                     return this.doPlace(level, random, x0, x1, z0, z1, y0, y1, xStart, yStart, zStart, sizeXZ, sizeY);
                  }
              }
-@@ -69,7 +_,7 @@
+@@ -80,7 +_,7 @@
          final int sizeY
      ) {
          int placed = 0;
 -        BitSet tested = new BitSet(sizeXZ * sizeY * sizeXZ);
 +        long[] tested = new long[sizeXZ * sizeY]; // Voxel - a row of z per x and y; sizeXZ is at most 26
          BlockPos.MutableBlockPos orePos = new BlockPos.MutableBlockPos();
-         int size = config.size;
-         double[] data = new double[size * 4];
-@@ -124,33 +_,46 @@
+         double[] data = new double[this.size * 4];
+ 
+@@ -134,33 +_,45 @@
                      for (int x = xMin; x <= xMax; x++) {
                          double xd = (x + 0.5 - xx) / r;
                          if (xd * xd < 1.0) {
@@ -86,29 +86,36 @@
 +                                                sectionZ = z >> 4;
 +                                                section = level.ensureCanWrite(orePos) ? sectionGetter.getSection(orePos) : null;
 +                                            }
-+                                            // Voxel end
 +                                            if (section != null) {
 +                                                int sectionRelativeX = SectionPos.sectionRelative(x);
 +                                                int sectionRelativeY = SectionPos.sectionRelative(y);
 +                                                int sectionRelativeZ = SectionPos.sectionRelative(z);
 +                                                BlockState blockState = section.getBlockState(sectionRelativeX, sectionRelativeY, sectionRelativeZ);
  
--                                                        for (OreConfiguration.TargetBlockState targetState : config.targetStates) {
--                                                            if (canPlaceOre(blockState, sectionGetter::getBlockState, random, config, targetState, orePos)) {
+-                                                        for (BlockReplacement targetState : this.targetStates) {
+-                                                            if (this.canPlaceOre(blockState, sectionGetter::getBlockState, random, targetState, orePos)) {
 -                                                                section.setBlockState(
--                                                                    sectionRelativeX, sectionRelativeY, sectionRelativeZ, targetState.state, false
+-                                                                    sectionRelativeX, sectionRelativeY, sectionRelativeZ, targetState.state(), false
 -                                                                );
 -                                                                placed++;
 -                                                                break;
 -                                                            }
 -                                                        }
-+                                                for (OreConfiguration.TargetBlockState targetState : config.targets) { // Voxel - array
-+                                                    if (canPlaceOre(blockState, sectionGetter::getBlockState, random, config, targetState, orePos)) {
++                                                for (BlockReplacement targetState : this.targetStates) {
++                                                    if (this.canPlaceOre(blockState, sectionGetter::getBlockState, random, targetState, orePos)) {
 +                                                        section.setBlockState(
-+                                                            sectionRelativeX, sectionRelativeY, sectionRelativeZ, targetState.state, false
++                                                            sectionRelativeX, sectionRelativeY, sectionRelativeZ, targetState.state(), false
 +                                                        );
 +                                                        placed++;
 +                                                        break;
                                                      }
                                                  }
                                              }
+@@ -168,6 +_,7 @@
+                                     }
+                                 }
+                             }
++                            // Voxel end
+                         }
+                     }
+                 }

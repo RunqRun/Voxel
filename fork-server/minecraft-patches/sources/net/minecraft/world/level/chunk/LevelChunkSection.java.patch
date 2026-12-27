@@ -1,17 +1,17 @@
 --- a/net/minecraft/world/level/chunk/LevelChunkSection.java
 +++ b/net/minecraft/world/level/chunk/LevelChunkSection.java
-@@ -334,6 +_,14 @@
-         this.biomes = newBiomes;
+@@ -189,6 +_,14 @@
+         return this.tickingFluidCount > 0;
      }
  
-+    // Voxel start
-+    /** Instead of recalcBlockCounts(), when nothing in here ticks randomly or has a special collision shape. */
++    // Voxel start - GPU terrain
++    /** Instead of recalcBlockCounts(), for blocks that neither tick randomly nor collide in a special way. */
 +    public void setPlainBlockCounts(final int nonEmpty, final int fluid) {
 +        this.nonEmptyBlockCount = (short)nonEmpty;
 +        this.fluidCount = (short)fluid;
 +    }
 +    // Voxel end
 +
-     public LevelChunkSection copy() {
-         return new LevelChunkSection(this);
-     }
+     public void recalcBlockCounts() {
+         // Paper start - block counting
+         // reset, then recalculate

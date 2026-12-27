@@ -1,18 +1,16 @@
 --- a/net/minecraft/world/level/levelgen/carver/WorldCarver.java
 +++ b/net/minecraft/world/level/levelgen/carver/WorldCarver.java
-@@ -87,6 +_,15 @@
-             int maxY = Math.min(Mth.floor(y + verticalRadius) + 1, context.getMinGenY() + context.getGenDepth() - 1 - protectedBlocksOnTop);
+@@ -46,6 +_,13 @@
              int minZIndex = Math.max(Mth.floor(z - horizontalRadius) - chunkMinZ - 1, 0);
              int maxZIndex = Math.min(Mth.floor(z + horizontalRadius) - chunkMinZ, 15);
-+            // Voxel start - GPU terrain
-+            if (mask instanceof net.minecraft.world.level.levelgen.GpuCarvers gpu) {
-+                gpu.add(
-+                    this, configuration, isDebugEnabled(configuration), context, skipChecker, x - chunkMinX, y, z - chunkMinZ, horizontalRadius, verticalRadius,
-+                    minXIndex, maxXIndex, minZIndex, maxZIndex, minY, maxY
-+                );
-+                return false;
+ 
++            // Voxel start - the GPU does the rest
++            if (output instanceof net.minecraft.world.level.levelgen.GpuCarvers gpu) {
++                gpu.add(skipChecker, x - chunkMinX, y, z - chunkMinZ, horizontalRadius, verticalRadius, minXIndex, maxXIndex, minZIndex, maxZIndex, minY, maxY);
++                return;
 +            }
-+            // Voxel end - GPU terrain
-             boolean carved = false;
-             BlockPos.MutableBlockPos blockPos = new BlockPos.MutableBlockPos();
-             BlockPos.MutableBlockPos helperPos = new BlockPos.MutableBlockPos();
++            // Voxel end
++
+             for (int xIndex = minXIndex; xIndex <= maxXIndex; xIndex++) {
+                 int worldX = chunkPos.getBlockX(xIndex);
+                 double xd = (worldX + 0.5 - x) / horizontalRadius;

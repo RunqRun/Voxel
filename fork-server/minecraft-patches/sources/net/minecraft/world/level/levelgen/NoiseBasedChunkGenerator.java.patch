@@ -1,121 +1,151 @@
 --- a/net/minecraft/world/level/levelgen/NoiseBasedChunkGenerator.java
 +++ b/net/minecraft/world/level/levelgen/NoiseBasedChunkGenerator.java
-@@ -265,6 +_,11 @@
-     @Override
-     public void buildSurface(final WorldGenRegion region, final StructureManager structureManager, final RandomState randomState, final ChunkAccess protoChunk) {
-         if (!SharedConstants.debugVoidTerrain(protoChunk.getPos()) && !SharedConstants.DEBUG_DISABLE_SURFACE) {
-+            // Voxel start - GPU terrain
-+            if (protoChunk.getOrCreateNoiseChunk(chunk -> this.createNoiseChunk(chunk, structureManager, Blender.of(region), randomState)).surfaceBuilt) {
-+                return;
-+            }
-+            // Voxel end - GPU terrain
-             WorldGenerationContext context = new WorldGenerationContext(this, region, region.getMinecraftWorld()); // Paper - Flat bedrock generator settings
-             Set<Holder<Biome>> possibleBiomes = collectPossibleBiomes(region, 1);
-             this.buildSurface(protoChunk, context, randomState, structureManager, region.getBiomeManager(), Blender.of(region), possibleBiomes);
-@@ -298,6 +_,11 @@
-         NoiseGeneratorSettings settings = this.settings.value();
-         randomState.surfaceSystem()
-             .buildSurface(randomState, biomeManager, settings.useLegacyRandomSource(), context, protoChunk, noiseChunk, settings.surfaceRule(), possibleBiomes);
-+        // Voxel start - GPU terrain
-+        if (!noiseChunk.expectedCarvers) {
-+            noiseChunk.verifyGpu(randomState, settings, (ProtoChunk)protoChunk);
-+        }
-+        // Voxel end - GPU terrain
-     }
- 
-     @Override
-@@ -309,6 +_,25 @@
-         final StructureManager structureManager,
-         final ChunkAccess chunk
+@@ -239,39 +_,12 @@
      ) {
-+        // Voxel start - GPU terrain
-+        NoiseChunk noise = chunk.getOrCreateNoiseChunk(c -> this.createNoiseChunk(c, structureManager, Blender.of(region), randomState));
-+        if (noise.carversBuilt) {
-+            return;
-+        }
-+        this.applyCarvers(region, seed, randomState, biomeManager, structureManager, chunk, ((ProtoChunk)chunk).getOrCreateCarvingMask());
-+        noise.verifyGpu(randomState, this.settings.value(), (ProtoChunk)chunk);
-+    }
-+
-+    private void applyCarvers(
-+        final WorldGenRegion region,
-+        final long seed,
-+        final RandomState randomState,
-+        final BiomeManager biomeManager,
-+        final StructureManager structureManager,
-+        final ChunkAccess chunk,
-+        final CarvingMask mask
-+    ) {
-+        // Voxel end - GPU terrain
-         if (!SharedConstants.DEBUG_DISABLE_CARVERS) {
-             BiomeManager correctBiomeManager = biomeManager.withDifferentSource(
-                 (quartX, quartY, quartZ) -> this.biomeSource.getNoiseBiome(quartX, quartY, quartZ, randomState.sampler())
-@@ -321,7 +_,7 @@
-             CarvingContext context = new CarvingContext(
-                 this, region.registryAccess(), chunk.getHeightAccessorForGeneration(), noiseChunk, randomState, this.settings.value().surfaceRule(), region.getMinecraftWorld() // Paper - Flat bedrock generator settings
-             );
--            CarvingMask mask = ((ProtoChunk)chunk).getOrCreateCarvingMask();
-+            // Voxel - GPU terrain - the mask is a parameter
+         if (!SharedConstants.DEBUG_DISABLE_CARVERS && !SharedConstants.debugVoidTerrain(chunk.getPos())) {
+             BiomeResolver biomeResolver = this.biomeSource.createUncachedResolver(randomState);
+-            WorldgenRandom random = new WorldgenRandom(new LegacyRandomSource(RandomSupport.generateUniqueSeed()));
+-            int range = 8;
+-            ChunkPos pos = chunk.getPos();
+             WorldGenerationContext context = new WorldGenerationContext(this, chunk.getHeightAccessorForGeneration(), carverBiomeRegion.getMinecraftWorld());  // Paper - Flat bedrock generator settings
+             int protectedBlocksOnTop = chunk.isUpgrading() ? 0 : 7;
+             int maxY = context.getMinGenY() + context.getGenDepth() - 1 - protectedBlocksOnTop;
+             CarvingMask mask = new CarvingMask(context.getMinGenY() + 1, maxY);
  
-             for (int dx = -8; dx <= 8; dx++) {
-                 for (int dz = -8; dz <= 8; dz++) {
-@@ -381,6 +_,26 @@
-         }, Runnable::run); // Paper - rewrite chunk system
+-            for (int dx = -8; dx <= 8; dx++) {
+-                for (int dz = -8; dz <= 8; dz++) {
+-                    ChunkPos sourcePos = new ChunkPos(pos.x() + dx, pos.z() + dz);
+-                    BiomeGenerationSettings sourceBiomeGenerationSettings;
+-                    if (carverBiomeRegion != null) {
+-                        ChunkAccess carverCenterChunk = carverBiomeRegion.getChunk(sourcePos.x(), sourcePos.z());
+-                        sourceBiomeGenerationSettings = carverCenterChunk.carverBiome(() -> this.getBiomeGenerationSettingsForCarver(biomeResolver, sourcePos));
+-                    } else {
+-                        sourceBiomeGenerationSettings = this.getBiomeGenerationSettingsForCarver(biomeResolver, sourcePos);
+-                    }
+-
+-                    Iterable<Holder<WorldCarver>> carvers = sourceBiomeGenerationSettings.getCarvers();
+-                    int index = 0;
+-
+-                    for (Holder<WorldCarver> carverHolder : carvers) {
+-                        WorldCarver carver = carverHolder.value();
+-                        random.setLargeFeatureSeed(randomState.seed() + index, sourcePos.x(), sourcePos.z());
+-                        if (carver.isStartChunk(random)) {
+-                            carver.carve(context, random, chunk.getPos(), sourcePos, mask);
+-                        }
+-
+-                        index++;
+-                    }
+-                }
+-            }
++            this.findCaves(chunk, randomState, biomeResolver, carverBiomeRegion, context, mask); // Voxel - shared with the GPU
+ 
+             if (!mask.isEmpty()) {
+                 try (Zone var27 = Profiler.get().zone("applyCarvingMask")) {
+@@ -284,6 +_,46 @@
+         }
      }
  
-+    // Voxel start - GPU terrain
-+    /** Null when something may happen between the terrain and the surface, or when either is turned off: then the surface step builds it. */
-+    private GpuSurface.@Nullable Input gpuSurface(
-+        final StructureManager structureManager, final RandomState randomState, final ChunkAccess chunk, final NoiseChunk noiseChunk
++    // Voxel start - split from generateCarvers
++    private void findCaves(
++        final ChunkAccess chunk,
++        final RandomState randomState,
++        final BiomeResolver biomeResolver,
++        final @Nullable WorldGenRegion carverBiomeRegion,
++        final WorldGenerationContext context,
++        final net.minecraft.world.level.chunk.CarverOutput output
 +    ) {
-+        if (!GpuDensity.enabled() || SharedConstants.DEBUG_DISABLE_SURFACE
-+            || !(structureManager.level instanceof WorldGenRegion region)
-+            || region.getMinecraftWorld().getChunkSource().getGenerator() != this // a plugin's generator calls the steps itself
-+            || !(chunk instanceof net.minecraft.world.level.chunk.ProtoChunk proto) || proto.getBelowZeroRetrogen() != null
-+            || SharedConstants.debugVoidTerrain(chunk.getPos())) {
-+            return null;
-+        }
-+        WorldGenerationContext context = new WorldGenerationContext(this, region, region.getMinecraftWorld());
-+        return new GpuSurface.Input(
-+            region, context, collectPossibleBiomes(region, 1), chunk, noiseChunk,
-+            carvers -> this.applyCarvers(region, region.getSeed(), randomState, region.getBiomeManager(), structureManager, chunk, carvers)
-+        );
-+    }
-+    // Voxel end - GPU terrain
++        WorldgenRandom random = new WorldgenRandom(new LegacyRandomSource(RandomSupport.generateUniqueSeed()));
++        ChunkPos pos = chunk.getPos();
 +
-     private ChunkAccess doFill(
-         final Blender blender,
-         final StructureManager structureManager,
-@@ -396,6 +_,19 @@
-         int chunkStartBlockX = chunkPos.getMinBlockX();
-         int chunkStartBlockZ = chunkPos.getMinBlockZ();
-         Aquifer aquifer = noiseChunk.aquifer();
-+        // Voxel start - GPU terrain
-+        GpuSurface.Input surface = this.gpuSurface(structureManager, randomState, centerChunk, noiseChunk);
-+        GpuDensity gpu = noiseChunk.gpuProgram(randomState, this.settings.value(), surface);
-+        if (GpuDensity.VERIFY && gpu != null && gpu.buildsSurface(surface)) {
-+            noiseChunk.expected = noiseChunk.runGpu(gpu, surface).clone();
-+            noiseChunk.expectedCarvers = noiseChunk.carversBuilt;
++        for (int dx = -8; dx <= 8; dx++) {
++            for (int dz = -8; dz <= 8; dz++) {
++                ChunkPos sourcePos = new ChunkPos(pos.x() + dx, pos.z() + dz);
++                BiomeGenerationSettings sourceBiomeGenerationSettings;
++                if (carverBiomeRegion != null) {
++                    ChunkAccess carverCenterChunk = carverBiomeRegion.getChunk(sourcePos.x(), sourcePos.z());
++                    sourceBiomeGenerationSettings = carverCenterChunk.carverBiome(() -> this.getBiomeGenerationSettingsForCarver(biomeResolver, sourcePos));
++                } else {
++                    sourceBiomeGenerationSettings = this.getBiomeGenerationSettingsForCarver(biomeResolver, sourcePos);
++                }
++
++                Iterable<Holder<WorldCarver>> carvers = sourceBiomeGenerationSettings.getCarvers();
++                int index = 0;
++
++                for (Holder<WorldCarver> carverHolder : carvers) {
++                    WorldCarver carver = carverHolder.value();
++                    random.setLargeFeatureSeed(randomState.seed() + index, sourcePos.x(), sourcePos.z());
++                    if (carver.isStartChunk(random)) {
++                        carver.carve(context, random, chunk.getPos(), sourcePos, output);
++                    }
++
++                    index++;
++                }
++            }
 +        }
-+        byte[] gpuBlocks = gpu == null ? null : noiseChunk.runGpu(gpu, GpuDensity.VERIFY ? null : surface);
-+        if (gpuBlocks != null && !GpuDensity.VERIFY) {
-+            gpu.fill(centerChunk, gpuBlocks);
-+            return centerChunk;
-+        }
-+        // Voxel end - GPU terrain
-         noiseChunk.initializeForFirstCellX();
-         BlockPos.MutableBlockPos blockPos = new BlockPos.MutableBlockPos();
-         int cellWidth = noiseChunk.cellWidth();
-@@ -441,6 +_,12 @@
-                                     state = this.settings.value().defaultBlock();
-                                 }
++    }
++    // Voxel end
++
+     private void applyCarvingMask(
+         final ChunkAccess chunk,
+         final CarvingMask mask,
+@@ -396,6 +_,28 @@
+             ProfilerFiller profiler = Profiler.get();
  
-+                                // Voxel start - GPU terrain
-+                                if (gpuBlocks != null) {
-+                                    int at = ((posY - cellMinY * cellHeight) * 16 + zInSection) * 16 + xInSection;
-+                                    gpu.verify(gpuBlocks[at], state, aquifer.shouldScheduleFluidUpdate());
-+                                }
-+                                // Voxel end - GPU terrain
-                                 state = this.debugPreliminarySurfaceLevel(noiseChunk, posX, posY, posZ, state);
-                                 if (state != AIR && !SharedConstants.debugVoidTerrain(centerChunk.getPos())) {
-                                     section.setBlockState(xInSection, yInSection, zInSection, state, false);
+             try (NoiseChunk noiseChunk = this.createNoiseChunk(chunk, structureManager, blender, randomState, noiseSettings)) {
++                // Voxel start - GPU terrain
++                WorldGenerationContext gpuContext = new WorldGenerationContext(
++                    this, chunk.getHeightAccessorForGeneration(), structureManager.level.getMinecraftWorld()
++                );
++                GpuSurface.Input gpuInput = customGenerator != null || carverBiomeRegion == null || SharedConstants.DEBUG_DISABLE_SURFACE
++                    || SharedConstants.DEBUG_DISABLE_CARVERS
++                    ? null
++                    : new GpuSurface.Input(
++                        carverBiomeRegion, gpuContext, possibleBiomes, chunk, noiseChunk, randomState.surfaceSystem(),
++                        output -> this.findCaves(chunk, randomState, this.biomeSource.createUncachedResolver(randomState), carverBiomeRegion, gpuContext, output)
++                    );
++                boolean generateNoise = customGenerator == null || customGenerator.shouldGenerateNoise(chunk);
++                GpuDensity gpu = GpuDensity.enabled() && blender.isEmpty() && !chunk.isUpgrading() && generateNoise
++                    ? GpuDensity.get(randomState, this.settings.value(), noiseChunk.volume(), gpuInput)
++                    : null;
++                boolean gpuSurface = gpu != null && gpu.buildsSurface(gpuInput);
++                byte[] gpuBlocks = gpu == null ? null : gpu.run(noiseChunk, gpuSurface ? gpuInput : null);
++                if (gpuSurface && !GpuDensity.VERIFY) {
++                    gpu.fill(chunk, gpuBlocks);
++                    return chunk;
++                }
++                // Voxel end - GPU terrain
+                 DensityVolume volume = noiseChunk.volume();
+                 int topSectionIndex = chunk.getSectionIndex(volume.maxBlockY());
+                 int bottomSectionIndex = chunk.getSectionIndex(volume.minBlockY());
+@@ -408,8 +_,18 @@
+                 }
+ 
+                 try (Zone var39 = profiler.zone("doFill")) {
+-                    if (customGenerator == null || customGenerator.shouldGenerateNoise(chunk)) // Paper - Bukkit chunk generator callbacks
++                    if (generateNoise) // Paper - Bukkit chunk generator callbacks // Voxel - asked above
++                    // Voxel start - GPU terrain
++                    if (gpu != null && !GpuDensity.VERIFY) {
++                        gpu.fill(chunk, gpuBlocks);
++                    } else
++                    // Voxel end - GPU terrain
+                     this.doFill(noiseChunk, chunk);
++                    // Voxel start - GPU terrain
++                    if (gpu != null && !gpuSurface && GpuDensity.VERIFY) {
++                        gpu.verify(chunk, gpuBlocks);
++                    }
++                    // Voxel end - GPU terrain
+                 } finally {
+                     for (LevelChunkSection section : sections) {
+                         section.release();
+@@ -430,6 +_,11 @@
+                     this.generateCarvers(chunk, blender, noiseChunk, randomState, biomeManager, carverBiomeRegion, materialRule);
+                 }
+                 if (customGenerator != null) customGenerator.applyCarvers(chunk); // Paper - Bukkit chunk generator callbacks
++                // Voxel start - GPU terrain
++                if (gpuSurface) {
++                    gpu.verify(chunk, gpuBlocks);
++                }
++                // Voxel end - GPU terrain
+ 
+                 return chunk;
+             }

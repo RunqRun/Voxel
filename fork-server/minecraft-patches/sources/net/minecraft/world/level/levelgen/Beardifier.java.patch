@@ -1,28 +1,18 @@
 --- a/net/minecraft/world/level/levelgen/Beardifier.java
 +++ b/net/minecraft/world/level/levelgen/Beardifier.java
-@@ -33,7 +_,7 @@
-     public static final Beardifier EMPTY = new Beardifier(List.of(), List.of(), null);
-     private final List<Beardifier.Rigid> pieces;
-     private final List<JigsawJunction> junctions;
--    private final @Nullable BoundingBox affectedBox;
-+    public final @Nullable BoundingBox affectedBox;
- 
-     public static Beardifier forStructuresInChunk(final StructureManager structureManager, final ChunkPos chunkPos) {
-         List<StructureStart> structureStarts = structureManager.startsForStructure(chunkPos, s -> s.terrainAdaptation() != TerrainAdjustment.NONE);
-@@ -154,6 +_,36 @@
- 
-         return noiseValue;
+@@ -201,6 +_,36 @@
      }
-+
+     // Paper end - optimise chunk generation
+ 
 +    // Voxel start - GPU terrain
 +    /**
-+     * What compute() adds up, 8 ints per part for beard() in GpuDensity: min x, y, z, ground y, max x, y, z and the kind, which is the
-+     * ordinal of the terrain adjustment or 5 for a junction. x and z are relative to the chunk.
++     * What sampleValue() adds up, 8 ints per part for beard_part() in GpuDensity: min x, y, z, ground y, max x, y, z and the kind, which is
++     * the ordinal of the terrain adjustment or 5 for a junction. x and z are relative to the chunk.
 +     */
 +    int[] gpuParts(final int chunkX, final int chunkZ) {
-+        int[] out = new int[(this.pieces.size() + this.junctions.size()) * 8];
++        int[] out = new int[(this.piecesArray.length + this.junctionsArray.length) * 8];
 +        int at = 0;
-+        for (Beardifier.Rigid rigid : this.pieces) {
++        for (Beardifier.Rigid rigid : this.piecesArray) {
 +            BoundingBox box = rigid.box();
 +            out[at++] = box.minX() - chunkX;
 +            out[at++] = box.minY();
@@ -33,7 +23,7 @@
 +            out[at++] = box.maxZ() - chunkZ;
 +            out[at++] = rigid.terrainAdjustment().ordinal();
 +        }
-+        for (JigsawJunction junction : this.junctions) {
++        for (JigsawJunction junction : this.junctionsArray) {
 +            out[at] = junction.getSourceX() - chunkX;
 +            out[at + 2] = junction.getSourceZ() - chunkZ;
 +            out[at + 3] = junction.getSourceGroundY();
@@ -43,6 +33,7 @@
 +        return out;
 +    }
 +    // Voxel end - GPU terrain
- 
-     @Override
-     public double minValue() {
++
+     private static float getBuryContribution(final float dx, final float dy, final float dz) {
+         float distanceSq = Mth.lengthSquared(dx, dy, dz);
+         return distanceSq >= 36.0F ? 0.0F : 1.0F - Mth.sqrt(distanceSq) / 6.0F;

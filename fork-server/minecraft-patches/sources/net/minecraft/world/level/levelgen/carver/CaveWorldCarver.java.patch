@@ -1,27 +1,27 @@
 --- a/net/minecraft/world/level/levelgen/carver/CaveWorldCarver.java
 +++ b/net/minecraft/world/level/levelgen/carver/CaveWorldCarver.java
-@@ -44,7 +_,7 @@
-             double horizontalRadiusMultiplier = configuration.horizontalRadiusMultiplier.sample(random);
-             double verticalRadiusMultiplier = configuration.verticalRadiusMultiplier.sample(random);
-             double floorLevel = configuration.floorLevel.sample(random);
--            WorldCarver.CarveSkipChecker skipChecker = (c, xd, yd, zd, worldY) -> shouldSkip(xd, yd, zd, floorLevel);
-+            WorldCarver.CarveSkipChecker skipChecker = new CaveWorldCarver.Floor(floorLevel); // Voxel - GPU terrain
+@@ -66,7 +_,7 @@
+             double verticalRadiusMultiplier = this.verticalRadiusMultiplier.sample(random);
+             double startVerticalRadiusMultiplier = this.startVerticalRadiusMultiplier.sample(random);
+             double floorLevel = this.floorLevel.sample(random);
+-            WorldCarver.CarveSkipChecker skipChecker = (xd, yd, zd, worldY) -> shouldSkip(xd, yd, zd, floorLevel);
++            WorldCarver.CarveSkipChecker skipChecker = new CaveWorldCarver.Floor(floorLevel); // Voxel - readable for the GPU
              int tunnels = 1;
              if (random.nextInt(4) == 0) {
-                 double yScale = configuration.yScale.sample(random);
-@@ -231,6 +_,15 @@
-             }
-         }
+                 double yScale = this.roomVerticalRadiusMultiplier.sample(random);
+@@ -103,6 +_,15 @@
+ 
+         return true;
      }
 +
-+    // Voxel start - GPU terrain
++    // Voxel start - readable for the GPU
 +    public record Floor(double level) implements WorldCarver.CarveSkipChecker {
 +        @Override
-+        public boolean shouldSkip(final CarvingContext context, final double xd, final double yd, final double zd, final int y) {
++        public boolean shouldSkip(final double xd, final double yd, final double zd, final int y) {
 +            return CaveWorldCarver.shouldSkip(xd, yd, zd, this.level);
 +        }
 +    }
-+    // Voxel end - GPU terrain
++    // Voxel end
  
-     private static boolean shouldSkip(final double xd, final double yd, final double zd, final double floorLevel) {
-         return yd <= floorLevel || xd * xd + yd * yd + zd * zd >= 1.0;
+     private float getThickness(final RandomSource random) {
+         float thickness = this.thickness.sample(random);

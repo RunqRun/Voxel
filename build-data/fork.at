@@ -3,45 +3,16 @@
 public net.minecraft.data.registries.TradeRebalanceRegistries BUILDER
 public net.minecraft.world.level.StructureManager level
 public net.minecraft.world.level.biome.BiomeManager biomeZoomSeed
-public net.minecraft.world.level.levelgen.DensityFunctions$Ap2
-public net.minecraft.world.level.levelgen.DensityFunctions$Constant
-public net.minecraft.world.level.levelgen.DensityFunctions$IntervalSelect
-public net.minecraft.world.level.levelgen.DensityFunctions$MulOrAdd
-public net.minecraft.world.level.levelgen.DensityFunctions$RangeChoice
-public net.minecraft.world.level.levelgen.DensityFunctions$YClampedGradient
 public net.minecraft.world.level.levelgen.RandomState random
-public net.minecraft.world.level.levelgen.SurfaceRules$AbovePreliminarySurface
-public net.minecraft.world.level.levelgen.SurfaceRules$Bandlands
-public net.minecraft.world.level.levelgen.SurfaceRules$BiomeConditionSource
-public net.minecraft.world.level.levelgen.SurfaceRules$BlockRuleSource
-public net.minecraft.world.level.levelgen.SurfaceRules$Hole
-public net.minecraft.world.level.levelgen.SurfaceRules$NoiseThresholdConditionSource
-public net.minecraft.world.level.levelgen.SurfaceRules$NotConditionSource
-public net.minecraft.world.level.levelgen.SurfaceRules$SequenceRuleSource
-public net.minecraft.world.level.levelgen.SurfaceRules$Steep
-public net.minecraft.world.level.levelgen.SurfaceRules$StoneDepthCheck
-public net.minecraft.world.level.levelgen.SurfaceRules$Temperature
-public net.minecraft.world.level.levelgen.SurfaceRules$TestRuleSource
-public net.minecraft.world.level.levelgen.SurfaceRules$VerticalGradientConditionSource
-public net.minecraft.world.level.levelgen.SurfaceRules$WaterConditionSource
-public net.minecraft.world.level.levelgen.SurfaceRules$YConditionSource
-public net.minecraft.world.level.levelgen.SurfaceSystem clayBands
-public net.minecraft.world.level.levelgen.SurfaceSystem clayBandsOffsetNoise
 public net.minecraft.world.level.levelgen.XoroshiroRandomSource$XoroshiroPositionalRandomFactory seedHi
 public net.minecraft.world.level.levelgen.XoroshiroRandomSource$XoroshiroPositionalRandomFactory seedLo
-public net.minecraft.world.level.levelgen.synth.BlendedNoise mainNoise
-public net.minecraft.world.level.levelgen.synth.BlendedNoise maxLimitNoise
-public net.minecraft.world.level.levelgen.synth.BlendedNoise minLimitNoise
-public net.minecraft.world.level.levelgen.synth.BlendedNoise smearScaleMultiplier
-public net.minecraft.world.level.levelgen.synth.BlendedNoise xzFactor
-public net.minecraft.world.level.levelgen.synth.BlendedNoise xzMultiplier
-public net.minecraft.world.level.levelgen.synth.BlendedNoise yFactor
-public net.minecraft.world.level.levelgen.synth.BlendedNoise yMultiplier
-public net.minecraft.world.level.levelgen.synth.ImprovedNoise p
-public net.minecraft.world.level.levelgen.synth.NormalNoise first
-public net.minecraft.world.level.levelgen.synth.NormalNoise second
-public net.minecraft.world.level.levelgen.synth.NormalNoise valueFactor
-public net.minecraft.world.level.levelgen.synth.PerlinNoise amplitudes
-public net.minecraft.world.level.levelgen.synth.PerlinNoise lowestFreqInputFactor
-public net.minecraft.world.level.levelgen.synth.PerlinNoise lowestFreqValueFactor
-public net.minecraft.world.level.levelgen.synth.PerlinNoise noiseLevels
+public net.minecraft.world.level.levelgen.material.MaterialSystem clayBands
+public net.minecraft.world.level.levelgen.material.MaterialSystem clayBandsOffsetNoise
+public net.minecraft.world.level.levelgen.synth.GradientNoise offsetX
+public net.minecraft.world.level.levelgen.synth.GradientNoise offsetY
+public net.minecraft.world.level.levelgen.synth.GradientNoise offsetZ
+public net.minecraft.world.level.levelgen.synth.GradientNoise perms
+public net.minecraft.world.level.levelgen.synth.GradientNoise wrap(D)D
+public net.minecraft.world.level.levelgen.synth.NoiseStack layers
+public net.minecraft.world.level.levelgen.synth.NoiseStack$Layer
+public net.minecraft.world.level.levelgen.synth.SmearedPerlinNoise computeFudgeY(DD)D

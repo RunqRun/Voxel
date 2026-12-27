@@ -1,7 +1,8 @@
 package net.minecraft.world.level.levelgen;
 
-import io.papermc.paper.world.worldgen.OptionallyFlatBedrockConditionSource;
+import io.papermc.paper.world.worldgen.OptionallyFlatBedrockCondition;
 import java.nio.ByteBuffer;
+import java.nio.IntBuffer;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
@@ -11,33 +12,61 @@ import java.util.Set;
 import java.util.function.Consumer;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderSet;
+import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.WorldGenRegion;
+import net.minecraft.util.Mth;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.CarverOutput;
 import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.levelgen.densityfunction.DensityVolume;
+import net.minecraft.world.level.levelgen.densityfunction.ScopedDensityBuffer;
+import net.minecraft.world.level.levelgen.material.MaterialSystem;
+import net.minecraft.world.level.levelgen.material.condition.AbovePreliminarySurfaceCondition;
+import net.minecraft.world.level.levelgen.material.condition.BiomeCondition;
+import net.minecraft.world.level.levelgen.material.condition.HoleCondition;
+import net.minecraft.world.level.levelgen.material.condition.MaterialCondition;
+import net.minecraft.world.level.levelgen.material.condition.NoiseThresholdCondition;
+import net.minecraft.world.level.levelgen.material.condition.NotCondition;
+import net.minecraft.world.level.levelgen.material.condition.SteepCondition;
+import net.minecraft.world.level.levelgen.material.condition.StoneDepthCondition;
+import net.minecraft.world.level.levelgen.material.condition.TemperatureCondition;
+import net.minecraft.world.level.levelgen.material.condition.VerticalGradientCondition;
+import net.minecraft.world.level.levelgen.material.condition.WaterCondition;
+import net.minecraft.world.level.levelgen.material.condition.YCondition;
+import net.minecraft.world.level.levelgen.material.rule.BandlandsRule;
+import net.minecraft.world.level.levelgen.material.rule.BlockRule;
+import net.minecraft.world.level.levelgen.material.rule.ConditionRule;
+import net.minecraft.world.level.levelgen.material.rule.MaterialRule;
+import net.minecraft.world.level.levelgen.material.rule.OreVeinRule;
+import net.minecraft.world.level.levelgen.material.rule.SequenceRule;
 import net.minecraft.world.level.levelgen.placement.CaveSurface;
-import net.minecraft.world.level.levelgen.synth.NormalNoise;
-import org.jspecify.annotations.Nullable;
+import net.minecraft.world.level.levelgen.synth.Noise;
 
 /**
- * Turns a world's surface rules into the OpenCL kernel "surface", which does the same as SurfaceSystem.buildSurface: one work item
+ * Turns a world's material rules into the OpenCL kernel "surface", which does the same as MaterialSystem.buildSurface: one work item
  * walks down one column and replaces the default block. It runs right after the terrain, on the same buffer. Kernel "carve" follows, see
  * GpuCarvers: it needs the rules again for the ground below a cave that breaks through grass.
  */
 final class GpuSurface {
-    /** What one chunk needs. carvers runs the carver step into its argument. region is the one of the noise step, which can already read the biomes of the neighbours. */
+    /** What one chunk needs. carvers walks along the caves and canyons near the chunk and reports them. region can already read the biomes of the neighbours. */
     record Input(WorldGenRegion region, WorldGenerationContext context, Set<Holder<Biome>> possibleBiomes, ChunkAccess chunk, NoiseChunk noiseChunk,
-        Consumer<GpuCarvers> carvers) {
+        MaterialSystem system, Consumer<CarverOutput> carvers) {
+        /** What MaterialRuleContext.getMinSurfaceLevel starts from, x fastest. */
+        void surfaceLevels(final IntBuffer out) {
+            DensityVolume chunk = this.noiseChunk.volume();
+            DensityVolume columns = new DensityVolume(16, 1, 16, chunk.minBlockX(), 0, chunk.minBlockZ());
+            try (ScopedDensityBuffer levels = this.noiseChunk.cachingSamplers().get(this.system.preliminarySurfaceFunction()).sampleVolume(columns)) {
+                for (int i = 0; i < 256; i++) {
+                    out.put(i, Mth.floor(levels.get(i)));
+                }
+            }
+        }
     }
 
-    /** Emits the OpenCL expression of a noise at block x, z and, when is3d, y. */
-    interface NoiseEmitter {
-        String emit(NormalNoise noise, boolean is3d);
-    }
-
-    /** SurfaceSystem adds pillars and icebergs to these after or before the rules, so their chunks stay on the CPU. */
+    /** MaterialSystem adds pillars and icebergs to these after or before the rules, so their chunks stay on the CPU. */
     private static final List<ResourceKey<Biome>> CPU_BIOMES = List.of(Biomes.ERODED_BADLANDS, Biomes.FROZEN_OCEAN, Biomes.DEEP_FROZEN_OCEAN);
     private static final int OTHER_BIOME = 255;
 
@@ -78,7 +107,8 @@ final class GpuSurface {
         }
         bool fades_out(ulong lo, ulong hi, int x, int y, int z, int from, int to) {
             ulong2 random = random_at(lo, hi, x, y, z);
-            return next_float(&random) < 1.0f - (float)(y - from) / (float)(to - from);
+            // in whole numbers, as float is too coarse for the probability
+            return (long)(next_float(&random) * 16777216.0f) * (to - from) < (long)(to - y) << 24;
         }
         bool is_stone(uchar code) { int c = code & ~UPDATE; return c != AIR && c != FLUID && c != LAVA; }
         int top_of(global const uchar *out, int x, int z) {
@@ -94,13 +124,13 @@ final class GpuSurface {
 
     private final RandomState state;
     private final WorldGenerationContext context;
-    private final NoiseEmitter noises;
+    private final GpuDensity.Compiler compiler;
     private final List<BlockState> palette;
     private final List<HolderSet<Biome>> biomeSets = new ArrayList<>();
     private final Map<HolderSet<Biome>, Integer> biomeSetIndex = new HashMap<>();
     private final Map<Holder<Biome>, Integer> biomeIds = new IdentityHashMap<>();
-    private final Map<NormalNoise, String> noises2d = new IdentityHashMap<>();
-    private final Map<NormalNoise, String> noises3d = new IdentityHashMap<>();
+    private final Map<Noise, String> noises2d = new IdentityHashMap<>();
+    private final Map<Noise, String> noises3d = new IdentityHashMap<>();
     private final StringBuilder rules = new StringBuilder();
     private final StringBuilder columnVariables = new StringBuilder();
     private final StringBuilder blockVariables = new StringBuilder();
@@ -111,11 +141,11 @@ final class GpuSurface {
     /** palette: block states by code. States of the rules are appended. Throws UnsupportedOperationException for rules it does not know. */
     GpuSurface(
         final Input input, final RandomState state, final NoiseGeneratorSettings settings, final int minY, final int height,
-        final NoiseEmitter noises, final List<BlockState> palette
+        final GpuDensity.Compiler compiler, final List<BlockState> palette
     ) {
         this.state = state;
         this.context = input.context;
-        this.noises = noises;
+        this.compiler = compiler;
         this.palette = palette;
         this.biomeMinY = minY - 2 >> 2;
         this.biomeCells = 36 * ((minY + height - 3 >> 2) + 2 - this.biomeMinY);
@@ -124,7 +154,7 @@ final class GpuSurface {
         }
         String depthRandom = this.seeds(state.random);
         String depthNoise = this.sample(state.getOrCreateNoise(Noises.SURFACE), false);
-        this.rule(settings.surfaceRule(), false);
+        this.rule(settings.materialRule().value(), false);
 
         StringBuilder bands = new StringBuilder();
         for (BlockState band : state.surfaceSystem().clayBands) {
@@ -132,15 +162,14 @@ final class GpuSurface {
         }
         String column = this.columnVariables + "ulong2 depthRandom = random_at(" + depthRandom + ", blockX, 0, blockZ);\n"
             + "int surfaceDepth = (int)(" + depthNoise + " * 2.75f + 3.0f + next_float(&depthRandom) * 0.25f);\n" + """
-                int level = levels.x * (16 - x) * (16 - z) + levels.y * x * (16 - z) + levels.z * (16 - x) * z + levels.w * x * z;
-                int minSurface = (level >> 8) + surfaceDepth - 8;
+                int minSurface = levels[z * 16 + x] + surfaceDepth - 8;
             """;
         this.source = "#define BIOME_SEED 0x" + Long.toHexString(input.region.getBiomeManager().biomeZoomSeed) + "ul\n"
             + "#define BIOME_MIN_Y (" + this.biomeMinY + ")\n"
             + "constant uchar BANDS[" + state.surfaceSystem().clayBands.length + "] = {" + bands + "};\n"
             + LIBRARY + """
             kernel void surface(
-                TABLES, global const uchar *biomes, global uchar *out, ulong never, ulong always, int4 levels, int originX, int originZ
+                TABLES, global const uchar *biomes, global const int *levels, global const float *in, global uchar *out, ulong never, ulong always, int originX, int originZ
             ) {
                 int x = get_global_id(0), z = get_global_id(1), blockX = originX + x, blockZ = originZ + z;
                 int y = top_of(out, x, z);
@@ -166,13 +195,15 @@ final class GpuSurface {
                     above++;
                     if (old != SOLID) continue;
                     int below = blockY - bottom + 1, biome = -1, code = SOLID;
+                    CELL;
             """ + this.blockVariables + "do {\n" + this.rules + "} while (false);\nif (code != SOLID) out[block] = code;\n}\n}\n" + """
-            // SurfaceSystem.topMaterial, -1 when no rule applies
+            // MaterialSystem.topMaterial, -1 when no rule applies
             int top_material(
-                TABLES, global const uchar *biomes, global uchar *out, ulong never, ulong always, int4 levels, int originX, int originZ,
+                TABLES, global const uchar *biomes, global const int *levels, global const float *in, global uchar *out, ulong never, ulong always, int originX, int originZ,
                 int x, int y, int z, int water
             ) {
                 int blockX = originX + x, blockY = MIN_Y + y, blockZ = originZ + z, above = 1, below = 1, biome = -1, steep = -1, code = -1;
+                CELL;
             """ + column + this.blockVariables + "do {\n" + this.rules + "} while (false);\nreturn code;\n}\n" + GpuCarvers.kernel(palette);
         if (palette.size() > GpuDensity.UPDATE) {
             throw new UnsupportedOperationException(palette.size() + " different blocks");
@@ -250,64 +281,87 @@ final class GpuSurface {
     }
 
     /** An expression that computes the noise the first time it is needed in a column, or for a block when is3d. */
-    private String sample(final NormalNoise noise, final boolean is3d) {
+    private String sample(final Noise noise, final boolean is3d) {
         return (is3d ? this.noises3d : this.noises2d).computeIfAbsent(noise, key -> {
             String name = (is3d ? "b" : "c") + (is3d ? this.noises3d : this.noises2d).size();
             (is3d ? this.blockVariables : this.columnVariables).append("float ").append(name).append(" = 0.0f;\nbool has_")
                 .append(name).append(" = false;\n");
             // a flag instead of NAN: OpenCL compilers may assume that there are no NANs
-            return "(has_" + name + " ? " + name + " : (has_" + name + " = true, " + name + " = " + this.noises.emit(noise, is3d) + "))";
+            return "(has_" + name + " ? " + name + " : (has_" + name + " = true, " + name + " = " + this.compiler.noise(noise, 1.0, is3d ? 1.0 : 0.0) + "))";
         });
     }
 
     /** Appends statements that set code and break when the rule applies. cpuOnly: inside a biome that covers() rejects. */
-    private void rule(final SurfaceRules.RuleSource source, final boolean cpuOnly) {
+    private void rule(MaterialRule source, final boolean cpuOnly) {
+        while (source instanceof MaterialRule.HolderHolder(Holder<MaterialRule> holder)) {
+            source = holder.value();
+        }
         switch (source) {
-            case SurfaceRules.SequenceRuleSource sequence -> {
-                for (SurfaceRules.RuleSource rule : sequence.sequence()) {
+            case SequenceRule sequence -> {
+                for (MaterialRule rule : sequence.sequence()) {
                     this.rule(rule, cpuOnly);
                 }
             }
-            case SurfaceRules.TestRuleSource test -> {
-                boolean inCpuBiome = cpuOnly || test.ifTrue() instanceof SurfaceRules.BiomeConditionSource biome
+            case ConditionRule test -> {
+                boolean inCpuBiome = cpuOnly || direct(test.ifTrue()) instanceof BiomeCondition biome
                     && biome.biomes().stream().allMatch(holder -> CPU_BIOMES.stream().anyMatch(holder::is));
                 this.rules.append("if (").append(this.condition(test.ifTrue(), inCpuBiome)).append(") {\n");
                 this.rule(test.thenRun(), inCpuBiome);
                 this.rules.append("}\n");
             }
-            case SurfaceRules.BlockRuleSource block -> this.rules.append("{ code = ").append(this.code(block.resultState())).append("; break; }\n");
-            case SurfaceRules.Bandlands bands -> this.rules.append("{ code = BANDS[(blockY + (int)floor(")
+            case BlockRule block -> this.rules.append("{ code = ").append(this.code(block.resultState())).append("; break; }\n");
+            case BandlandsRule bands -> this.rules.append("{ code = BANDS[(blockY + (int)floor(")
                 .append(this.sample(this.state.surfaceSystem().clayBandsOffsetNoise, false))
                 .append(" * 4.0f + 0.5f) + ").append(this.state.surfaceSystem().clayBands.length).append(") % ")
                 .append(this.state.surfaceSystem().clayBands.length).append("]; break; }\n");
+            case OreVeinRule vein -> this.vein(vein);
             default -> throw new UnsupportedOperationException("surface rule " + source.getClass().getName());
         }
     }
 
-    private String condition(final SurfaceRules.ConditionSource source, final boolean cpuOnly) {
-        return switch (source) {
-            case SurfaceRules.AbovePreliminarySurface above -> "blockY >= minSurface";
-            case SurfaceRules.Hole hole -> "surfaceDepth <= 0";
-            case SurfaceRules.Steep steep -> "(steep < 0 ? (steep = is_steep(out, x, z)) : steep) != 0";
-            case SurfaceRules.NotConditionSource not -> "!(" + this.condition(not.target(), cpuOnly) + ")";
-            case SurfaceRules.Temperature temperature when cpuOnly -> "false";
-            case SurfaceRules.BiomeConditionSource biome -> this.biome(biome.biomes());
-            case SurfaceRules.NoiseThresholdConditionSource threshold -> {
+    private static MaterialCondition direct(MaterialCondition condition) {
+        while (condition instanceof MaterialCondition.HolderHolder(Holder<MaterialCondition> holder)) {
+            condition = holder.value();
+        }
+        return condition;
+    }
+
+    private void vein(final OreVeinRule vein) {
+        this.rules.append("{\nfloat density;\n").append(this.compiler.assign("density", vein.density())).append("if (density > 0.0f) {\nulong2 random = random_at(")
+            .append(this.seeds(this.state.getOrCreateRandomFactory(Identifier.withDefaultNamespace("ore")))).append("""
+                , blockX, blockY, blockZ);
+                if (next_float(&random) <= density) {
+                    float richness, gap = 0.0f;
+                """).append(this.compiler.assign("richness", vein.richness())).append("bool rich = next_float(&random) < richness;\nif (rich) ")
+            .append(this.compiler.assign("gap", vein.fillerGap())).append("code = rich && gap < 0.0f ? (next_float(&random) < ")
+            .append(bound(vein.rawOreChance())).append(" ? ").append(this.code(vein.rawOreBlock())).append(" : ").append(this.code(vein.oreBlock()))
+            .append(") : ").append(this.code(vein.fillerBlock())).append(";\nbreak;\n}\n}\n}\n");
+    }
+
+    private String condition(final MaterialCondition source, final boolean cpuOnly) {
+        return switch (direct(source)) {
+            case AbovePreliminarySurfaceCondition above -> "blockY >= minSurface";
+            case HoleCondition hole -> "surfaceDepth <= 0";
+            case SteepCondition steep -> "(steep < 0 ? (steep = is_steep(out, x, z)) : steep) != 0";
+            case NotCondition not -> "!(" + this.condition(not.target(), cpuOnly) + ")";
+            case TemperatureCondition temperature when cpuOnly -> "false";
+            case BiomeCondition biome -> this.biome(biome.biomes());
+            case NoiseThresholdCondition threshold -> {
                 String value = this.sample(this.state.getOrCreateNoise(threshold.noise()), threshold.is3d());
                 yield value + " >= " + bound(threshold.minThreshold()) + " && " + value + " <= " + bound(threshold.maxThreshold());
             }
-            case SurfaceRules.StoneDepthCheck depth -> (depth.surfaceType() == CaveSurface.CEILING ? "below" : "above") + " <= " + (1 + depth.offset())
+            case StoneDepthCondition depth -> (depth.surfaceType() == CaveSurface.CEILING ? "below" : "above") + " <= " + (1 + depth.offset())
                 + (depth.addSurfaceDepth() ? " + surfaceDepth" : "")
                 + (depth.secondaryDepthRange() == 0 ? "" : " + (int)((" + this.sample(this.state.getOrCreateNoise(Noises.SURFACE_SECONDARY), false)
                     + " + 1.0f) * 0.5f * " + depth.secondaryDepthRange() + ")");
-            case SurfaceRules.WaterConditionSource water -> "water == INT_MIN || blockY" + (water.addStoneDepth() ? " + above" : "")
+            case WaterCondition water -> "water == INT_MIN || blockY" + (water.addStoneDepth() ? " + above" : "")
                 + " >= water + (" + water.offset() + ") + surfaceDepth * (" + water.surfaceDepthMultiplier() + ")";
-            case SurfaceRules.YConditionSource y -> "blockY" + (y.addStoneDepth() ? " + above" : "")
+            case YCondition y -> "blockY" + (y.addStoneDepth() ? " + above" : "")
                 + " >= (" + y.anchor().resolveY(this.context) + ") + surfaceDepth * (" + y.surfaceDepthMultiplier() + ")";
-            case SurfaceRules.VerticalGradientConditionSource gradient -> this.gradient(
+            case VerticalGradientCondition gradient -> this.gradient(
                 gradient.randomName(), gradient.trueAtAndBelow().resolveY(this.context), gradient.falseAtAndAbove().resolveY(this.context)
             );
-            case OptionallyFlatBedrockConditionSource bedrock -> {
+            case OptionallyFlatBedrockCondition bedrock -> {
                 int from = bedrock.trueAtAndBelow().resolveY(this.context), to = bedrock.falseAtAndAbove().resolveY(this.context);
                 if (this.context.level().paperConfig().environment.generateFlatBedrock) { // same as in its apply()
                     from = to = bedrock.isRoof() ? Math.max(from, to) - 1 : Math.min(from, to);
@@ -318,7 +372,7 @@ final class GpuSurface {
         };
     }
 
-    private String gradient(final net.minecraft.resources.Identifier name, final int from, final int to) {
+    private String gradient(final Identifier name, final int from, final int to) {
         return "blockY <= " + from + " || (blockY < " + to + " && fades_out(" + this.seeds(this.state.getOrCreateRandomFactory(name))
             + ", blockX, blockY, blockZ, " + from + ", " + to + "))";
     }

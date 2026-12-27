@@ -1,9 +1,8 @@
 --- a/src/main/java/io/papermc/paper/command/PaperCommands.java
 +++ b/src/main/java/io/papermc/paper/command/PaperCommands.java
-@@ -24,6 +_,7 @@
+@@ -24,5 +_,6 @@
      public static void registerCommands(final MinecraftServer server) {
          COMMANDS.put("paper", new PaperCommand("paper"));
-         COMMANDS.put("mspt", new MSPTCommand("mspt"));
 +        COMMANDS.put("voxel", new fork.voxel.VoxelCommand()); // Voxel
  
          COMMANDS.forEach((s, command) -> {

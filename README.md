@@ -1,17 +1,17 @@
 # Voxel
 
-Voxel is a Minecraft server that hands the heavy math of terrain generation to the GPU. It is a fork of [Paper](https://github.com/PaperMC/Paper) 26.2 that aims to create new chunks faster while keeping worlds almost identical to Paper's.
+Voxel is a Minecraft server that hands the heavy math of terrain generation to the GPU. It is a fork of [Paper](https://github.com/PaperMC/Paper) 26.3 that aims to create new chunks faster while keeping worlds almost identical to Paper's.
 
 ```mermaid
 %%{init: {"themeVariables": {"xyChart": {"plotColorPalette": "#1f883d"}}}}%%
 xychart-beta
     title "Chunk generation speed (chunks per second, higher is faster)"
     x-axis ["Paper", "Voxel"]
-    y-axis "Chunks per second" 0 --> 400
-    bar [136, 367]
+    y-axis "Chunks per second" 0 --> 700
+    bar [272, 596]
 ```
 
-Measured on a MacBook Air (M2, 8 cores) with 6 generation threads for both servers, generating places nobody had visited yet. Voxel was about 2.7 times as fast. This machine has no fan, so heat makes the numbers vary, and some Voxel runs dropped to around 330.
+Measured on a MacBook Air (M2, 8 cores) with 6 generation threads for both servers, generating places nobody had visited yet. Voxel was about 2.2 times as fast. The numbers are averages of two runs each. This machine has no fan, so heat makes them vary: Paper stayed between 243 and 310, Voxel between 520 and 668.
 
 The GPU is not the only reason for the difference. Much of the work that stayed on the CPU was trimmed as well. Both parts are explained below.
 
@@ -29,8 +29,8 @@ Almost none of it has to wait for the answer of a neighboring block, though. It 
 flowchart TD
     A["Choose the biomes"] --> B["Prepare<br/>noise coordinates, aquifer layout, list of nearby structures"]
     B --> C["corners<br/>compute density at the grid corners"]
-    C --> D["blocks<br/>turn every block into stone, water, lava, air or an ore vein"]
-    D --> F["surface<br/>finish the surface: grass, sand, snow, deepslate, bedrock"]
+    C --> D["blocks<br/>turn every block into stone, water, lava or air"]
+    D --> F["surface<br/>finish the surface: grass, sand, snow, deepslate, bedrock, ore veins"]
     F --> G["carve<br/>dig caves and canyons"]
     G --> E["Pack the result into the chunk"]
     E --> H["Place ores, trees, flowers and more"]
@@ -62,17 +62,18 @@ The figure is an example that shows the idea, not a slice of a real world.
 
 An Overworld chunk has 5×49×5 = 1,225 corners. `corners` computes the heavy noise there, and `blocks` fills in the 98,304 blocks between them.
 
-### 3. Settle aquifers and ore veins on the spot
+### 3. Settle aquifers on the spot
 
-While deciding between stone and air, `blocks` also takes care of three more things.
+While deciding between stone and air, `blocks` also takes care of two more things.
 
 - **Aquifers and lava pools**: Markers for water sources are scattered underground, and each block looks up the 4 nearest ones. Where waters of different levels would meet, a wall is built between them.
-- **Large ore veins**: These are the huge copper and iron veins. The GPU reproduces the random numbers of the CPU version, so the veins appear in the same places.
 - **Terrain around structures**: Ground is raised under villages and hollowed out around ancient cities. The CPU sends a list of the nearby structure parts, and each block adds up their influence.
 
 ### 4. Finish the surface
 
 `surface` walks down each column and replaces stone with grass, sand, snow, deepslate and so on. Rules such as "sand in deserts" or "bare stone on steep snowy mountains" also depend on the world settings, so they are translated into a GPU program just like the terrain formula.
+
+The huge copper and iron veins are part of these rules too. The GPU reproduces the random numbers of the CPU version, so the veins appear in the same places.
 
 ### 5. Dig caves and canyons
 
@@ -88,7 +89,7 @@ The GPU returns numbers that stand for "stone", "water", "copper ore" and so on,
 
 ### Staying accurate far from the origin
 
-The GPU computes with `float`, which has fewer digits than the CPU version. Used naively, the fine part of the coordinates would be lost tens of thousands of blocks from the origin, and the terrain would turn jagged.
+The GPU computes with `float`, which has only about 7 digits. Used naively, the fine part of the coordinates would be lost tens of thousands of blocks from the origin, and the terrain would turn jagged.
 
 So the CPU first splits each coordinate, in high-precision `double`, into which cell it is in (an integer) and where inside that cell it is (a fraction from 0 to 1). The GPU only ever sees small numbers, so accuracy holds up far away.
 
@@ -99,24 +100,23 @@ Once the terrain had moved to the GPU, the remaining work stood out. Most change
 | Step | Change |
 |---|---|
 | Biome lookup | Underground, often only the depth changes, so lookups with the same climate reuse the result |
-| Surface (when it runs on the CPU) | Rules that can never apply in the chunk are dropped first. Deep underground is handled in whole 16×16×16 sections |
-| Surface height estimate | Results computed by neighboring chunks are shared |
+| Zoomed biomes | Most blocks are surrounded by a single biome, and those skip the distance math |
 | Ores | An ore blob is made of overlapping spheres, so blocks that were already checked are skipped |
-| Geodes | Noise is not computed for blocks far from the shell |
 
 Computing light and shaping trees are unchanged.
 
 ## Is the terrain the same as Paper's?
 
-Almost, but not exactly. Because `float` and `double` differ slightly, a block right on the edge between stone and air very rarely flips. Compared with Paper on the same seed:
+Almost, but not exactly. The GPU follows the same steps in the same order, but the last digit of a `float` can still differ, so a block right on the edge between stone and air very rarely flips. Compared with Paper 26.3 on the same seed, 256 chunks each:
 
 | Compared | Difference |
 |---|---|
-| Terrain only (seed 12345, about 25 million blocks) | 1 block |
+| Overworld terrain (4 seeds, about 100 million blocks) | 2 blocks |
+| Nether and End terrain (1 seed) | None |
 | Biomes | None |
-| Including ores and trees | 0.014–0.020% |
+| Including ores and trees | 0.011–0.015% |
 
-The third row looks large, but the GPU does not seem to be the cause. Ores and trees reach into neighboring chunks, so the result changes slightly with the order in which chunks are generated. Two runs of Paper itself differed by about 0.020%.
+The last row looks large, but the GPU does not seem to be the cause. Ores and trees reach into neighboring chunks, so the result changes slightly with the order in which chunks are generated. Two runs of Paper itself differed by 0.004–0.026%. With a single generation thread, where the order hardly changes, one seed came out identical, ores and trees included.
 
 ## Usage
 
@@ -138,7 +138,7 @@ cd voxel
 ./gradlew createPaperclipJar
 ```
 
-This creates `fork-server/build/libs/fork-paperclip-26.2.local-SNAPSHOT.jar`.
+This creates `fork-server/build/libs/fork-paperclip-26.3.local-SNAPSHOT.jar`.
 
 ### Run
 
@@ -194,12 +194,11 @@ Paper's own code is not included. This repository holds only the changes, as pat
 | [`GpuDensity.java`](fork-server/src/main/java/net/minecraft/world/level/levelgen/GpuDensity.java) | The core of the GPU work: translating the formula, talking to the GPU, writing the result |
 | [`GpuSurface.java`](fork-server/src/main/java/net/minecraft/world/level/levelgen/GpuSurface.java) | Translates the surface rules into a GPU program |
 | [`GpuCarvers.java`](fork-server/src/main/java/net/minecraft/world/level/levelgen/GpuCarvers.java) | Digs caves and canyons on the GPU |
-| [`UndergroundSurface.java`](fork-server/src/main/java/net/minecraft/world/level/levelgen/UndergroundSurface.java) | Finishes deep underground sections in bulk on the CPU |
 | [`fork/voxel/`](fork-server/src/main/java/fork/voxel) | `voxel.yml` and the `/voxel` command |
 | [`minecraft-patches/`](fork-server/minecraft-patches/sources) | Changes to Minecraft |
 | [`paper-patches/`](fork-server/paper-patches/files) | Changes to Paper |
 
-After changing the GPU math, start the server with `-Dvoxel.gpu.verify=true` to check it. Every chunk is then also built on the CPU, and the number of mismatching blocks is logged every 10 million blocks. Generation is slower in this mode.
+After changing the GPU math, start the server with `-Dvoxel.gpu.verify=true` to check it. Every chunk is then also built on the CPU, and the number of mismatching blocks is logged every 500 chunks. Generation is slower in this mode.
 
 ## What's next
 

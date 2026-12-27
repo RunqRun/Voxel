@@ -1,29 +1,39 @@
 --- a/net/minecraft/world/level/levelgen/carver/CanyonWorldCarver.java
 +++ b/net/minecraft/world/level/levelgen/carver/CanyonWorldCarver.java
-@@ -121,7 +_,7 @@
+@@ -64,6 +_,7 @@
+     ) {
+         RandomSource random = RandomSource.createThreadLocalInstance(tunnelSeed);
+         float[] widthFactorPerHeight = this.initWidthFactors(context, random);
++        CanyonWorldCarver.Widths widths = new CanyonWorldCarver.Widths(context.getMinGenY(), widthFactorPerHeight); // Voxel - readable for the GPU
+         float yRota = 0.0F;
+         float xRota = 0.0F;
+ 
+@@ -97,7 +_,7 @@
                      horizontalRadius,
                      verticalRadius,
-                     mask,
--                    (context1, xd, yd, zd, y1) -> this.shouldSkip(context1, widthFactorPerHeight, xd, yd, zd, y1)
-+                    new CanyonWorldCarver.Widths(widthFactorPerHeight) // Voxel - GPU terrain
+                     output,
+-                    (xd, yd, zd, y1) -> this.shouldSkip(context, widthFactorPerHeight, xd, yd, zd, y1)
++                    widths // Voxel - readable for the GPU
                  );
              }
          }
-@@ -151,7 +_,16 @@
+@@ -125,12 +_,14 @@
          return factor * verticalRadius * Mth.randomBetween(random, 0.75F, 1.0F);
      }
  
--    private boolean shouldSkip(final CarvingContext context, final float[] widthFactorPerHeight, final double xd, final double yd, final double zd, final int y) {
-+    // Voxel start - GPU terrain
-+    public record Widths(float[] factors) implements WorldCarver.CarveSkipChecker {
+-    private boolean shouldSkip(
+-        final WorldGenerationContext context, final float[] widthFactorPerHeight, final double xd, final double yd, final double zd, final int y
+-    ) {
+-        int yIndex = y - context.getMinGenY();
+-        return (xd * xd + zd * zd) * widthFactorPerHeight[yIndex - 1] + yd * yd / 6.0 >= 1.0;
++    // Voxel start - readable for the GPU
++    public record Widths(int minY, float[] factors) implements WorldCarver.CarveSkipChecker {
 +        @Override
-+        public boolean shouldSkip(final CarvingContext context, final double xd, final double yd, final double zd, final int y) {
-+            return CanyonWorldCarver.shouldSkip(context, this.factors, xd, yd, zd, y);
++        public boolean shouldSkip(final double xd, final double yd, final double zd, final int y) {
++            return (xd * xd + zd * zd) * this.factors[y - this.minY - 1] + yd * yd / 6.0 >= 1.0;
 +        }
-+    }
-+    // Voxel end - GPU terrain
-+
-+    private static boolean shouldSkip(final CarvingContext context, final float[] widthFactorPerHeight, final double xd, final double yd, final double zd, final int y) {
-         int yIndex = y - context.getMinGenY();
-         return (xd * xd + zd * zd) * widthFactorPerHeight[yIndex - 1] + yd * yd / 6.0 >= 1.0;
      }
++    // Voxel end
+ 
+     @Override
+     public MapCodec<CanyonWorldCarver> codec() {

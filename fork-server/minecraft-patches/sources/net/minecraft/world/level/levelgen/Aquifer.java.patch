@@ -1,6 +1,6 @@
 --- a/net/minecraft/world/level/levelgen/Aquifer.java
 +++ b/net/minecraft/world/level/levelgen/Aquifer.java
-@@ -185,19 +_,7 @@
+@@ -239,19 +_,7 @@
                          int spacedGridY = yAnchor + y1;
                          int spacedGridZ = zAnchor + z1;
                          int index = this.getIndex(spacedGridX, spacedGridY, spacedGridZ);
@@ -19,9 +19,9 @@
 -                        }
 +                        long location = this.getLocation(index, spacedGridX, spacedGridY, spacedGridZ); // Voxel - shared with the GPU upload
  
-                         int dx = BlockPos.getX(location) - posX;
-                         int dy = BlockPos.getY(location) - posY;
-@@ -292,6 +_,42 @@
+                         int dx = BlockPos.getX(location) - blockX;
+                         int dy = BlockPos.getY(location) - blockY;
+@@ -350,6 +_,42 @@
                  return actualFluidState;
              }
          }
