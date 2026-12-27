@@ -3,6 +3,7 @@ package net.minecraft.world.level.levelgen;
 import ca.spottedleaf.moonrise.patches.collisions.CollisionUtil;
 import com.google.common.collect.MapMaker;
 import com.mojang.logging.LogUtils;
+import fork.voxel.VoxelConfig;
 import java.nio.ByteBuffer;
 import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
@@ -37,19 +38,29 @@ import static org.lwjgl.opencl.CL10.*;
  * Compiles a world's density functions to OpenCL and evaluates a whole chunk per dispatch:
  * kernel "corners" fills every interpolator's cell corners, kernel "blocks" interpolates them and
  * decides each block: density, aquifers (same steps as NoiseBasedAquifer.computeSubstance) and ore
- * veins (OreVeinifier). The CPU only packs the result into the chunk. -Dvoxel.gpu=true enables it at startup,
+ * veins (OreVeinifier). The CPU only packs the result into the chunk. gpu.terrain in voxel.yml enables it at startup,
  * /voxel feature terrain on|off switches it while running.
  *
  * Coordinates are split into lattice cell + fraction on the CPU in double, so float on the GPU
  * stays accurate far from spawn. A GPU failure throws instead of silently switching to the CPU.
  */
 public final class GpuDensity {
-    private static volatile boolean enabled = Boolean.getBoolean("voxel.gpu");
+    private static volatile boolean enabled;
     /** Generate every chunk on the CPU too, keep that one and log how many blocks the GPU decided differently. */
     public static final boolean VERIFY = Boolean.getBoolean("voxel.gpu.verify");
     private static final Logger LOGGER = LogUtils.getLogger();
     // shortcut: programs of unloaded worlds are never released, matters only if worlds are created in a loop.
     private static final Map<RandomState, Optional<GpuDensity>> PROGRAMS = new MapMaker().weakKeys().makeMap();
+
+    static {
+        if (VoxelConfig.current().gpuTerrain()) {
+            try {
+                enable();
+            } catch (IllegalStateException e) {
+                LOGGER.error("[Voxel GPU] terrain is generated on the CPU, {}", e.getMessage());
+            }
+        }
+    }
 
     private final int cellWidth, cellHeight, cornersXZ, cornersY, minY, lavaBelow;
     private final int points, blocks, interpolatorCount, flatCount, cornerOctaves, aquiferCells;
@@ -63,7 +74,16 @@ public final class GpuDensity {
 
     /** Throws, and stays off, when there is no usable GPU. */
     public static void enable() {
-        check(clReleaseCommandQueue(Device.queue()));
+        try {
+            check(clReleaseCommandQueue(Device.queue()));
+        } catch (Throwable e) { // no OpenCL driver surfaces as an Error
+            Throwable cause = e;
+            while (cause.getCause() != null) {
+                cause = cause.getCause();
+            }
+            // only the text: log4j fails to print a stack trace that contains the class that could not be initialised
+            throw new IllegalStateException("no usable GPU: " + cause);
+        }
         enabled = true;
     }
 
@@ -440,16 +460,41 @@ public final class GpuDensity {
 
         static {
             try (MemoryStack stack = MemoryStack.stackPush()) {
-                // shortcut: first GPU of the first platform, add a device property when a machine has several.
-                PointerBuffer platform = stack.mallocPointer(1);
-                check(clGetPlatformIDs(platform, (IntBuffer)null));
-                CL.createPlatformCapabilities(platform.get(0));
-                PointerBuffer device = stack.mallocPointer(1);
-                check(clGetDeviceIDs(platform.get(0), CL_DEVICE_TYPE_GPU, device, (IntBuffer)null));
-                ID = device.get(0);
+                IntBuffer count = stack.mallocInt(1);
+                check(clGetPlatformIDs(null, count));
+                PointerBuffer platforms = stack.mallocPointer(count.get(0));
+                check(clGetPlatformIDs(platforms, (IntBuffer)null));
+                int wanted = VoxelConfig.current().gpuDevice();
+                int found = 0;
+                long platform = 0L, id = 0L;
+                for (int i = 0; i < platforms.capacity(); i++) {
+                    int result = clGetDeviceIDs(platforms.get(i), CL_DEVICE_TYPE_GPU, null, count);
+                    if (result == CL_DEVICE_NOT_FOUND) {
+                        continue;
+                    }
+                    check(result);
+                    PointerBuffer devices = stack.mallocPointer(count.get(0));
+                    check(clGetDeviceIDs(platforms.get(i), CL_DEVICE_TYPE_GPU, devices, (IntBuffer)null));
+                    for (int d = 0; d < devices.capacity(); d++, found++) {
+                        if (found == wanted) {
+                            platform = platforms.get(i);
+                            id = devices.get(d);
+                        }
+                    }
+                }
+                if (id == 0L) {
+                    throw new IllegalStateException("[Voxel GPU] gpu.device in voxel.yml is " + wanted + ", but this machine has " + found + " GPU(s)");
+                }
+                ID = id;
+                CL.createPlatformCapabilities(platform);
                 IntBuffer error = stack.mallocInt(1);
-                CONTEXT = clCreateContext(stack.pointers(CL_CONTEXT_PLATFORM, platform.get(0), 0), ID, null, 0, error);
+                CONTEXT = clCreateContext(stack.pointers(CL_CONTEXT_PLATFORM, platform, 0), ID, null, 0, error);
                 check(error.get(0));
+                PointerBuffer size = stack.mallocPointer(1);
+                check(clGetDeviceInfo(ID, CL_DEVICE_NAME, (ByteBuffer)null, size));
+                ByteBuffer name = stack.malloc((int)size.get(0));
+                check(clGetDeviceInfo(ID, CL_DEVICE_NAME, name, null));
+                LOGGER.info("[Voxel GPU] using GPU {} of {}: {}", wanted, found, MemoryUtil.memUTF8(name, name.capacity() - 1));
             }
         }
 

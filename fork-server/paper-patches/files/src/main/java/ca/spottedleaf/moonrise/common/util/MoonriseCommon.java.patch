@@ -1,0 +1,11 @@
+--- a/src/main/java/ca/spottedleaf/moonrise/common/util/MoonriseCommon.java
++++ b/src/main/java/ca/spottedleaf/moonrise/common/util/MoonriseCommon.java
+@@ -48,7 +_,7 @@
+         }
+         defaultWorkerThreads = Integer.getInteger(PlatformHooks.get().getBrand() + ".WorkerThreadCount", Integer.valueOf(defaultWorkerThreads));
+ 
+-        int workerThreads = configWorkerThreads;
++        int workerThreads = fork.voxel.VoxelConfig.current().generationThreads(); // Voxel - voxel.yml decides, not paper-global.yml
+ 
+         if (workerThreads <= 0) {
+             workerThreads = defaultWorkerThreads;
