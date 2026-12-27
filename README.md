@@ -127,9 +127,13 @@ The last row looks large, but the GPU does not seem to be the cause. Ores and tr
 
 Voxel has only been tested on a Mac with an Apple M2. Libraries for Linux and Windows (both 64-bit x86) are included but untested. On Intel Macs the GPU cannot be used.
 
+### Download
+
+Get the jar from the [latest release](https://github.com/RunqRun/voxel/releases/latest).
+
 ### Build
 
-There is no prebuilt jar yet, so build it yourself.
+To build it yourself instead:
 
 ```bash
 git clone https://github.com/RunqRun/voxel.git
